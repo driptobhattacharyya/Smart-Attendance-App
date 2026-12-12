@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import smtplib
 from dataclasses import dataclass, field
+from email.message import EmailMessage as MimeMessage
 from typing import Protocol
 
 from .config import Settings
@@ -40,7 +43,41 @@ class CapturingEmailSender:
         return [m for m in self.outbox if m.to.lower() == address.lower()]
 
 
+class SmtpEmailSender:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    def _send(self, message: EmailMessage) -> None:
+        s = self.settings
+        mime = MimeMessage()
+        mime["From"], mime["To"], mime["Subject"] = s.email_from, message.to, message.subject
+        mime.set_content(message.body)
+        if s.smtp_port == 465:
+            client = smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, timeout=15)
+        else:
+            client = smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=15)
+        with client:
+            if s.smtp_port != 465 and s.smtp_starttls:
+                client.starttls()
+            if s.smtp_username:
+                client.login(s.smtp_username, s.smtp_password)
+            client.send_message(mime)
+
+    async def send(self, message: EmailMessage) -> None:
+        try:
+            await asyncio.to_thread(self._send, message)
+        except Exception as exc:  # never log the message: it carries live tokens
+            logger.error(
+                "SMTP send failed to_domain=%s error=%s",
+                message.to.rpartition("@")[2],
+                type(exc).__name__,
+            )
+            raise
+
+
 def build_email_sender(settings: Settings) -> EmailSender:
+    if settings.email_backend == "smtp":
+        return SmtpEmailSender(settings)
     if settings.email_backend == "capture":
         return CapturingEmailSender()
     return ConsoleEmailSender()

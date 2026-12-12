@@ -65,8 +65,14 @@ class Settings(BaseSettings):
     pair_max_failures: int = Field(default=10, ge=1)
 
     # --- email ----------------------------------------------------------------------------
-    email_backend: Literal["console", "capture"] = "console"
+    email_backend: Literal["console", "capture", "smtp"] = "console"
     email_from: str = "Attendify <no-reply@attendify.local>"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str = ""
+    # STARTTLS on the plain port; port 465 always uses implicit TLS.
+    smtp_starttls: bool = True
     # Base URL of the admin web app; reset/invite emails link to it.
     public_app_url: str = "http://localhost:5173"
 
@@ -128,6 +134,8 @@ class Settings(BaseSettings):
             raise RuntimeError("Set JWT_SECRET to a long random value outside development")
         if self.data_key == DEV_DATA_KEY:
             raise RuntimeError("Set DATA_KEY (base64 of 32 random bytes) outside development")
+        if self.email_backend == "console":
+            raise RuntimeError("Set EMAIL_BACKEND=smtp outside development: console logs links")
 
 
 @lru_cache
