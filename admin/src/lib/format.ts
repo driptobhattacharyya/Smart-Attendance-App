@@ -1,4 +1,4 @@
-import type { PresenceReason, PresenceStatus, SessionState } from "../api/attendance";
+import type { PresenceStatus, SessionState } from "../api/attendance";
 
 export function formatMinutes(total: number | null | undefined, empty = "—"): string {
   if (!total || total < 0) return empty;
@@ -94,6 +94,7 @@ export function initials(name: string): string {
 
 export const STATUS_LABEL: Record<PresenceStatus, string> = {
   present: "At desk",
+  remote: "Working remotely",
   away: "Away from desk",
   stale: "Phone silent",
   outside: "Outside office",
@@ -103,6 +104,7 @@ export const STATUS_LABEL: Record<PresenceStatus, string> = {
 
 export const STATUS_HELP: Record<PresenceStatus, string> = {
   present: "Checked in, inside the office and near their desk beacon.",
+  remote: "Checked in remotely (approved work from home).",
   away: "Checked in and in the office, but the phone cannot hear the desk beacon.",
   stale: "Checked in but the phone has not reported for a while.",
   outside: "Reported from outside the office geofence.",
@@ -141,7 +143,7 @@ export function parseOptionalInt(value: string): number | null | undefined {
 }
 
 /** Plain-words explanation of why someone is away from their desk. */
-export const REASON_LABEL: Partial<Record<PresenceReason, string>> = {
+export const REASON_LABEL: Partial<Record<string, string>> = {
   desk_locked: "Computer locked",
   desk_idle: "Computer idle",
   desk_offline: "Computer offline",

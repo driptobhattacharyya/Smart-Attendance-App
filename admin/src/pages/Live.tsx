@@ -10,7 +10,7 @@ import { Button } from "../ui/Button";
 import { SearchInput, Select } from "../ui/form";
 
 type Filter = "all" | PresenceStatus;
-const FILTERS: Filter[] = ["all", "present", "away", "stale", "outside", "not_checked_in", "on_leave"];
+const FILTERS: Filter[] = ["all", "present", "remote", "away", "stale", "outside", "not_checked_in", "on_leave"];
 
 export function Live() {
   const [params, setParams] = useSearchParams();
@@ -158,8 +158,8 @@ export function Live() {
                     {r.status === "away" && r.reason && REASON_LABEL[r.reason] && (
                       <p className="mt-0.5 text-xs text-muted">{REASON_LABEL[r.reason]}</p>
                     )}
-                    {r.status === "stale" && r.last_heartbeat_at && (
-                      <p className="mt-0.5 text-xs text-muted">Last seen {timeAgo(r.last_heartbeat_at, now)}</p>
+                    {r.status === "stale" && r.last_seen_at && (
+                      <p className="mt-0.5 text-xs text-muted">Last seen {timeAgo(r.last_seen_at, now)}</p>
                     )}
                   </Td>
                   <Td className="text-muted tabular-nums max-md:hidden">{r.since ? fmtTime(r.since) : "—"}</Td>

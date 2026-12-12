@@ -49,6 +49,7 @@ export function Badge({
 
 export const STATUS_TONE: Record<PresenceStatus, Tone> = {
   present: "success",
+  remote: "accent",
   away: "warn",
   stale: "neutral",
   outside: "danger",

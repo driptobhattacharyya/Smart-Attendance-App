@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { CalendarDays, ChevronLeft, ChevronRight, Download } from "lucide-react";
-import { exportTimesheets, useTimesheets } from "../api/attendance";
-import type { AttendanceReport, AttendanceSession, DaySummary } from "../api/attendance";
+import { exportTimesheets, useDayDetail, useTimesheet } from "../api/attendance";
+import type { SessionSummary, TimesheetRow } from "../api/attendance";
 import {
   addDays,
   dateRange,
@@ -15,6 +15,8 @@ import {
   startOfWeek,
 } from "../lib/format";
 import { useToast } from "../lib/toast";
+import { useAuth } from "../lib/auth";
+import { P } from "../api/types";
 import { Avatar, Badge, Card, EmptyState, ErrorState, PageHeader, Skeleton } from "../ui/misc";
 import { Button, IconButton } from "../ui/Button";
 import { Input, SearchInput } from "../ui/form";
@@ -25,16 +27,13 @@ import { SessionTimeline } from "./SessionTimeline";
 const MAX_DAYS = 93;
 
 interface Selected {
-  report: AttendanceReport;
-  day: DaySummary;
-}
-
-function awayOf(day: DaySummary): number {
-  return day.sessions.reduce((n, s) => n + (s.away_minutes || 0), 0);
+  row: TimesheetRow;
+  date: string;
 }
 
 export function Timesheets() {
   const toast = useToast();
+  const { can } = useAuth();
   const [start, setStart] = useState(() => isoDate(startOfWeek(new Date())));
   const [end, setEnd] = useState(() => isoDate(addDays(startOfWeek(new Date()), 6)));
   const [search, setSearch] = useState("");
@@ -45,7 +44,7 @@ export function Timesheets() {
   const tooLong = days.length > MAX_DAYS;
   const valid = days.length > 0 && !tooLong;
 
-  const q = useTimesheets(start, end, valid);
+  const q = useTimesheet(start, end, valid);
 
   const exportCsv = useMutation({
     mutationFn: () => exportTimesheets(start, end),
@@ -66,31 +65,33 @@ export function Timesheets() {
 
   const reports = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return (q.data ?? []).filter(
+    return (q.data?.rows ?? []).filter(
       (r) => !term || r.name.toLowerCase().includes(term) || r.employee_code.toLowerCase().includes(term),
     );
   }, [q.data, search]);
 
   const dayTotals = useMemo(() => {
     const totals = new Map<string, number>();
-    reports.forEach((r) => r.days.forEach((d) => totals.set(d.date, (totals.get(d.date) ?? 0) + d.total_minutes)));
+    reports.forEach((r) =>
+      Object.entries(r.cells).forEach(([d, c]) => totals.set(d, (totals.get(d) ?? 0) + c.worked_minutes)),
+    );
     return totals;
   }, [reports]);
-  const grand = reports.reduce((n, r) => n + r.total_minutes, 0);
+  const grand = reports.reduce((n, r) => n + r.totals.worked_minutes, 0);
   const today = isoDate(new Date());
 
-  function openCell(report: AttendanceReport, day: DaySummary) {
-    setSelected({ report, day });
-    setSessionId(day.sessions.length === 1 ? day.sessions[0].id : null);
+  function openCell(row: TimesheetRow, date: string) {
+    setSelected({ row, date });
+    setSessionId(null);
   }
 
   return (
     <>
       <PageHeader
         title="Timesheets"
-        description="Worked time per person per day. Time away from the desk is shown beneath, and is not counted."
+        description="Worked time per person per day. Time away from the desk is not counted; open a day to see it."
         actions={
-          <Button
+          can(P.export) && <Button
             onClick={() => exportCsv.mutate()}
             loading={exportCsv.isPending}
             disabled={!valid}
@@ -139,8 +140,8 @@ export function Timesheets() {
         ) : reports.length === 0 ? (
           <EmptyState
             icon={<CalendarDays />}
-            title={q.data?.length ? "No one matches that search" : "No people in this report"}
-            description={q.data?.length ? undefined : "Active people in your team appear here once they are added in People."}
+            title={q.data?.rows.length ? "No one matches that search" : "No people in this report"}
+            description={q.data?.rows.length ? undefined : "Active people in your team appear here once they are added in People."}
           />
         ) : (
           <div className="scroll-thin overflow-x-auto">
@@ -174,7 +175,6 @@ export function Timesheets() {
               </thead>
               <tbody>
                 {reports.map((r) => {
-                  const byDate = new Map(r.days.map((d) => [d.date, d]));
                   return (
                     <tr key={r.user_id} className="group">
                       <th
@@ -190,29 +190,26 @@ export function Timesheets() {
                         </div>
                       </th>
                       {days.map((date) => {
-                        const day = byDate.get(date);
-                        const away = day ? awayOf(day) : 0;
-                        const has = !!day && (day.sessions.length > 0 || day.on_leave);
-                        const pct = day ? Math.min(day.total_minutes / 480, 1) * 24 : 0;
+                        const day = r.cells[date];
+                        const leave = day?.status === "on_leave";
+                        const has = !!day && (!!day.first_in || leave); // first_in: a session with 0 counted minutes is still openable
+                        const pct = day ? Math.min(day.worked_minutes / 480, 1) * 24 : 0;
                         return (
                           <td key={date} className="border-b border-line p-0.5 group-hover:bg-surface-2/60">
                             {has && day ? (
                               <button
                                 type="button"
-                                onClick={() => openCell(r, day)}
+                                onClick={() => openCell(r, date)}
                                 aria-label={`${r.name}, ${fmtDay(date, { weekday: "long", day: "numeric", month: "long" })}: ${
-                                  day.on_leave && !day.total_minutes ? "on leave" : formatMinutes(day.total_minutes, "no time")
+                                  leave && !day.worked_minutes ? "on leave" : formatMinutes(day.worked_minutes, "no time")
                                 }`}
                                 className="flex h-12 w-full flex-col items-center justify-center rounded-md transition-shadow hover:ring-1 hover:ring-accent"
                                 style={{ background: pct ? `color-mix(in srgb, var(--accent) ${pct}%, transparent)` : undefined }}
                               >
-                                {day.on_leave && !day.total_minutes ? (
+                                {leave && !day.worked_minutes ? (
                                   <Badge tone="violet">Leave</Badge>
                                 ) : (
-                                  <>
-                                    <span className="font-medium tabular-nums">{formatMinutes(day.total_minutes, "0m")}</span>
-                                    {away > 0 && <span className="text-[11px] leading-none text-warn tabular-nums">{formatMinutes(away)} away</span>}
-                                  </>
+                                  <span className="font-medium tabular-nums">{formatMinutes(day.worked_minutes, "0m")}</span>
                                 )}
                               </button>
                             ) : (
@@ -222,7 +219,7 @@ export function Timesheets() {
                         );
                       })}
                       <td className="border-b border-l border-line px-4 py-2 text-right font-semibold tabular-nums">
-                        {formatMinutes(r.total_minutes, "0m")}
+                        {formatMinutes(r.totals.worked_minutes, "0m")}
                       </td>
                     </tr>
                   );
@@ -250,8 +247,8 @@ export function Timesheets() {
         open={!!selected}
         onClose={() => setSelected(null)}
         variant="side"
-        title={selected?.report.name ?? ""}
-        description={selected ? fmtDay(selected.day.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : undefined}
+        title={selected?.row.name ?? ""}
+        description={selected ? fmtDay(selected.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : undefined}
       >
         {selected && <DayPanel selected={selected} sessionId={sessionId} onPick={setSessionId} />}
       </Dialog>
@@ -268,33 +265,37 @@ function DayPanel({
   sessionId: string | null;
   onPick: (id: string | null) => void;
 }) {
-  const { day } = selected;
-  const away = awayOf(day);
+  const q = useDayDetail(selected.row.user_id, selected.date);
+  if (q.isLoading) return <Skeleton className="h-28 w-full" />;
+  if (q.isError || !q.data) return <ErrorState error={q.error} onRetry={() => q.refetch()} feature="This day" />;
+  const day = q.data.calculated;
+  const sessions = day.sessions;
+  const active = sessionId ?? (sessions.length === 1 ? sessions[0].id : null);
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge tone="success">{formatMinutes(day.total_minutes, "0m")} counted</Badge>
-        {away > 0 && <Badge tone="warn">{formatMinutes(away)} away from desk</Badge>}
-        {day.on_leave && <Badge tone="violet">On leave</Badge>}
+        <Badge tone="success">{formatMinutes(day.worked_minutes, "0m")} counted</Badge>
+        {day.away_minutes > 0 && <Badge tone="warn">{formatMinutes(day.away_minutes)} away from desk</Badge>}
+        {day.status === "on_leave" && <Badge tone="violet">On leave</Badge>}
       </div>
 
-      {day.sessions.length === 0 ? (
+      {sessions.length === 0 ? (
         <p className="text-sm text-muted">No check-ins on this day.</p>
       ) : (
         <div>
           <h3 className="mb-2 text-xs font-medium tracking-wide text-muted uppercase">Sessions</h3>
           <ul className="space-y-2">
-            {day.sessions.map((s: AttendanceSession) => {
-              const active = s.id === sessionId;
+            {sessions.map((s: SessionSummary) => {
+              const on = s.id === active;
               return (
                 <li key={s.id}>
                   <button
                     type="button"
-                    aria-pressed={active}
-                    onClick={() => onPick(active ? null : s.id)}
+                    aria-pressed={on}
+                    onClick={() => onPick(on ? null : s.id)}
                     className={cx(
                       "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors",
-                      active ? "border-accent bg-accent-soft" : "border-line hover:bg-surface-2",
+                      on ? "border-accent bg-accent-soft" : "border-line hover:bg-surface-2",
                     )}
                   >
                     <span>
@@ -302,11 +303,11 @@ function DayPanel({
                         {fmtTime(s.started_at)} – {s.ended_at ? fmtTime(s.ended_at) : "now"}
                       </span>
                       <span className="block text-xs text-muted">
-                        {s.source === "request" ? "Approved correction" : s.ended_at ? "From the app" : "In progress"}
+                        {s.open ? "In progress" : s.mode === "remote" ? "Remote" : "In the office"}
                       </span>
                     </span>
                     <span className="text-right">
-                      <span className="block text-sm font-semibold tabular-nums">{formatMinutes(s.minutes, "0m")}</span>
+                      <span className="block text-sm font-semibold tabular-nums">{formatMinutes(s.worked_minutes, "0m")}</span>
                       {s.away_minutes > 0 && <span className="block text-xs text-warn tabular-nums">{formatMinutes(s.away_minutes)} away</span>}
                     </span>
                   </button>
@@ -317,10 +318,10 @@ function DayPanel({
         </div>
       )}
 
-      {sessionId && (
+      {active && (
         <div>
           <h3 className="mb-3 text-xs font-medium tracking-wide text-muted uppercase">Timeline</h3>
-          <SessionTimeline key={sessionId} sessionId={sessionId} />
+          <SessionTimeline key={active} sessionId={active} />
         </div>
       )}
     </div>

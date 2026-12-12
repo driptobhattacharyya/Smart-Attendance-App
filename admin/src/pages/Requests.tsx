@@ -11,26 +11,32 @@ import { Button } from "../ui/Button";
 import { Field, Textarea } from "../ui/form";
 import { Dialog } from "../ui/Dialog";
 
-type Tab = "Pending" | "Approved" | "Rejected" | "All";
-const STATUS_TONE = { Pending: "warn", Approved: "success", Rejected: "danger" } as const;
+type Tab = "pending" | "approved" | "rejected" | "all";
+const STATUS_TONE: Record<string, "warn" | "success" | "danger" | "neutral"> = {
+  pending: "warn",
+  approved: "success",
+  rejected: "danger",
+  cancelled: "neutral",
+};
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 export function Requests() {
   const { me } = useAuth();
   const q = useRequests();
-  const [tab, setTab] = useState<Tab>("Pending");
+  const [tab, setTab] = useState<Tab>("pending");
   const [deciding, setDeciding] = useState<{ req: AttendanceRequest; action: "approve" | "reject" } | null>(null);
 
   const all = q.data;
   const counts = useMemo(
     () => ({
-      Pending: all?.filter((r) => r.status === "Pending").length ?? 0,
-      Approved: all?.filter((r) => r.status === "Approved").length ?? 0,
-      Rejected: all?.filter((r) => r.status === "Rejected").length ?? 0,
-      All: all?.length ?? 0,
+      pending: all?.filter((r) => r.status === "pending").length ?? 0,
+      approved: all?.filter((r) => r.status === "approved").length ?? 0,
+      rejected: all?.filter((r) => r.status === "rejected").length ?? 0,
+      all: all?.length ?? 0,
     }),
     [all],
   );
-  const visible = useMemo(() => (all ?? []).filter((r) => tab === "All" || r.status === tab), [all, tab]);
+  const visible = useMemo(() => (all ?? []).filter((r) => tab === "all" || r.status === tab), [all, tab]);
 
   return (
     <>
@@ -42,9 +48,9 @@ export function Requests() {
         label="Request status"
         value={tab}
         onChange={setTab}
-        options={(["Pending", "Approved", "Rejected", "All"] as Tab[]).map((t) => ({
+        options={(["pending", "approved", "rejected", "all"] as Tab[]).map((t) => ({
           value: t,
-          label: t,
+          label: cap(t),
           count: all ? counts[t] : undefined,
         }))}
       />
@@ -60,9 +66,9 @@ export function Requests() {
           <Card>
             <EmptyState
               icon={<ClipboardCheck />}
-              title={tab === "Pending" ? "You are all caught up" : `No ${tab === "All" ? "" : tab.toLowerCase() + " "}requests`}
+              title={tab === "pending" ? "You are all caught up" : `No ${tab === "all" ? "" : tab + " "}requests`}
               description={
-                tab === "Pending"
+                tab === "pending"
                   ? "New correction and leave requests from your team will show up here for review."
                   : "Requests will appear here once people submit them from the mobile app."
               }
@@ -94,7 +100,7 @@ function RequestCard({
   own: boolean;
   onDecide: (a: "approve" | "reject") => void;
 }) {
-  const name = r.employee_name ?? "Someone";
+  const name = r.user_name ?? "Someone";
   const leave = r.kind === "leave";
   return (
     <Card className="p-4 sm:p-5">
@@ -104,27 +110,26 @@ function RequestCard({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-medium">{name}</span>
-              <span className="text-xs text-muted">{r.employee_code}</span>
               <Badge tone={leave ? "violet" : r.kind === "wfh" ? "accent" : "info"}>
                 {leave ? <Palmtree className="size-3" /> : <Clock className="size-3" />}
                 {leave ? "Leave" : r.kind === "wfh" ? "Work from home" : "Time correction"}
               </Badge>
               <Badge tone={STATUS_TONE[r.status]} dot>
-                {r.status}
+                {cap(r.status)}
               </Badge>
             </div>
             <p className="mt-1 text-sm font-medium tabular-nums">
               {fmtRange(r.start_date, r.end_date)}
               {r.entry_time && r.exit_time && (
                 <span className="ml-2 font-normal text-muted">
-                  {r.entry_time} – {r.exit_time}
+                  {r.entry_time.slice(0, 5)} – {r.exit_time.slice(0, 5)}
                 </span>
               )}
             </p>
             <p className="mt-1.5 text-sm text-pretty break-words text-muted">“{r.reason}”</p>
             <p className="mt-2 text-xs text-subtle">
-              Submitted {fmtDateTime(r.submitted_at)}
-              {r.decided_by && r.decided_at && ` · ${r.status.toLowerCase()} by ${r.decided_by} on ${fmtDateTime(r.decided_at)}`}
+              Submitted {fmtDateTime(r.created_at)}
+              {r.decided_by && r.decided_at && ` · ${r.status} on ${fmtDateTime(r.decided_at)}`}
             </p>
             {r.comment && (
               <p className="mt-2 rounded-lg bg-surface-2 px-3 py-2 text-[13px]">
@@ -134,7 +139,7 @@ function RequestCard({
             )}
           </div>
         </div>
-        {r.status === "Pending" && (
+        {r.status === "pending" && (
           <div className="flex shrink-0 gap-2 max-sm:pl-12">
             {own ? (
               <span className="text-xs text-muted">Your own request: someone else must decide.</span>
@@ -172,7 +177,7 @@ function DecisionDialog({
   const m = useMutation({
     mutationFn: () => decideRequest(req.id, action, comment.trim()),
     onSuccess: () => {
-      toast.success(`${approve ? "Approved" : "Rejected"} ${req.employee_name ?? "Someone"}'s request`);
+      toast.success(`${approve ? "Approved" : "Rejected"} ${req.user_name ?? "Someone"}'s request`);
       qc.invalidateQueries({ queryKey: ["requests"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["timesheets"] });
@@ -187,7 +192,7 @@ function DecisionDialog({
       onClose={onClose}
       size="sm"
       title={approve ? "Approve request" : "Reject request"}
-      description={`${req.employee_name ?? "Someone"} · ${fmtRange(req.start_date, req.end_date)}`}
+      description={`${req.user_name ?? "Someone"} · ${fmtRange(req.start_date, req.end_date)}`}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -212,7 +217,7 @@ function DecisionDialog({
       >
         {approve && req.kind === "correction" && (
           <p className="rounded-lg bg-info-soft px-3 py-2 text-[13px] text-info">
-            Approving adds a session of {req.entry_time} – {req.exit_time} to their timesheet.
+            Approving adds a session of {req.entry_time?.slice(0, 5)} – {req.exit_time?.slice(0, 5)} to their timesheet.
           </p>
         )}
         {approve && req.kind === "wfh" && (

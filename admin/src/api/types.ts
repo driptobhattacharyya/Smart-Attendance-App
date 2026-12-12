@@ -4,13 +4,13 @@ import type { components } from "./schema";
 type S = components["schemas"];
 
 export type User = S["UserOut"];
-export type Me = S["MeOut"];
+export type Me = S["app__people__schemas__MeOut"];
 export type Department = S["DepartmentOut"];
 export type Office = S["OfficeOut"];
 export type OfficeInput = S["OfficeCreate"];
 export type DeskDevice = S["DeskDeviceOut"];
 export type PairingCode = S["PairingCodeOut"];
-export type Session = S["SessionOut"];
+export type Session = S["app__auth__schemas__SessionOut"];
 export type AuditEntry = S["AuditOut"];
 export type ConsentText = S["ConsentTextOut"];
 export type LoginOut = S["LoginOut"];

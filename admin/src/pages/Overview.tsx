@@ -17,7 +17,6 @@ import {
   Clock,
   Monitor,
   ScanFace,
-  TriangleAlert,
 } from "lucide-react";
 import { useDashboard } from "../api/attendance";
 import type { PresenceStatus } from "../api/attendance";
@@ -29,7 +28,7 @@ import { Avatar, Card, CardHeader, EmptyState, ErrorState, PageHeader, Skeleton,
 import type { Tone } from "../ui/misc";
 import { cx } from "../ui/cx";
 
-const CARD_STATUSES: PresenceStatus[] = ["present", "away", "stale", "not_checked_in", "on_leave"];
+const CARD_STATUSES: PresenceStatus[] = ["present", "remote", "away", "stale", "not_checked_in", "on_leave"];
 
 const DOT: Record<Tone, string> = {
   success: "bg-success",
@@ -128,7 +127,7 @@ export function Overview() {
 
   const issues = d
     ? [
-        d.pending_requests > 0 && (
+        !!d.pending_requests && (
           <Callout
             key="req"
             to="/requests"
@@ -138,44 +137,34 @@ export function Overview() {
             hint="Corrections and leave from your team"
           />
         ),
-        !!d.employees_without_face && (
+        !!d.setup.employees_without_face && (
           <Callout
             key="face"
             to="/people"
             icon={<ScanFace />}
-            count={d.employees_without_face}
-            title={d.employees_without_face === 1 ? "person without a face scan" : "people without a face scan"}
+            count={d.setup.employees_without_face}
+            title={d.setup.employees_without_face === 1 ? "person without a face scan" : "people without a face scan"}
             hint="They cannot check in until they enrol in the app"
           />
         ),
-        !!d.employees_without_beacon && (
+        !!d.setup.employees_without_desk_device && (
           <Callout
             key="bt"
             to="/desk-devices"
             icon={<Bluetooth />}
-            count={d.employees_without_beacon}
-            title={d.employees_without_beacon === 1 ? "person without a desk device" : "people without a desk device"}
+            count={d.setup.employees_without_desk_device}
+            title={d.setup.employees_without_desk_device === 1 ? "person without a desk device" : "people without a desk device"}
             hint="Assign each a desk device, or add a shared one for the office"
           />
         ),
-        !!d.unpaired_desk_apps && placesAdmin && (
+        !!d.setup.unpaired_desk_apps && placesAdmin && (
           <Callout
             key="dk"
             to="/desk-devices?filter=unpaired"
             icon={<Monitor />}
-            count={d.unpaired_desk_apps}
-            title={d.unpaired_desk_apps === 1 ? "office computer not paired" : "office computers not paired"}
+            count={d.setup.unpaired_desk_apps}
+            title={d.setup.unpaired_desk_apps === 1 ? "office computer not paired" : "office computers not paired"}
             hint="Pair them with Attendify Desk so their desks count as present"
-          />
-        ),
-        !!d.unassigned_beacons && placesAdmin && (
-          <Callout
-            key="ub"
-            to="/desk-devices?filter=unassigned"
-            icon={<TriangleAlert />}
-            count={d.unassigned_beacons}
-            title={d.unassigned_beacons === 1 ? "desk device with no owner" : "desk devices with no owner"}
-            hint="Assign them to a person or keep as shared zone tags"
           />
         ),
       ].filter(Boolean)
@@ -200,7 +189,7 @@ export function Overview() {
         </Card>
       ) : (
         <div className="space-y-6">
-          <section aria-label="Headcount" className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          <section aria-label="Headcount" className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
             {!d
               ? Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-[92px] rounded-xl" />)
               : CARD_STATUSES.map((s) => (
@@ -310,7 +299,7 @@ export function Overview() {
                         <li key={p.user_id} className="flex items-center gap-3 py-2">
                           <Avatar name={p.name} size={28} />
                           <span className="min-w-0 flex-1 truncate text-sm font-medium">{p.name}</span>
-                          <span className="text-sm text-warn tabular-nums">{fmtTime(p.first_check_in)}</span>
+                          <span className="text-sm text-warn tabular-nums">{fmtTime(p.first_in)}</span>
                         </li>
                       ))}
                     </ul>

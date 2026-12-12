@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useSessionDetail } from "../api/attendance";
-import type { SessionDetail, SessionState } from "../api/attendance";
+import type { PresenceSample, SessionDetail, SessionState } from "../api/attendance";
 import { fmtTime, formatMinutes, SESSION_STATE_LABEL, signalLevel } from "../lib/format";
 import { Badge, ErrorState, SignalBars, Skeleton } from "../ui/misc";
 import type { Tone } from "../ui/misc";
@@ -22,14 +22,29 @@ interface Segment {
   state: SegState;
 }
 
-function buildSegments(d: SessionDetail): { segments: Segment[]; start: number; end: number } {
-  const start = new Date(d.started_at).getTime();
-  const log = [...d.presence_log].sort((a, b) => +new Date(a.at) - +new Date(b.at));
+/** Start and end of the session, read from its (non-voided) events. */
+function bounds(d: SessionDetail): { started_at: string; ended_at: string | null } {
+  const live = d.events.filter((e) => !e.voided);
+  const open = live.find((e) => e.type === "check_in" || e.type === "remote_check_in");
+  const close = live.find((e) => e.type === "check_out" || e.type === "auto_check_out");
+  return {
+    started_at: (open ?? d.events[0])?.occurred_at ?? d.samples[0]?.at ?? new Date().toISOString(),
+    ended_at: close?.occurred_at ?? null,
+  };
+}
+
+function buildSegments(
+  d: SessionDetail,
+  started_at: string,
+  ended_at: string | null,
+): { segments: Segment[]; start: number; end: number } {
+  const start = new Date(started_at).getTime();
+  const log: PresenceSample[] = [...d.samples].sort((a, b) => +new Date(a.at) - +new Date(b.at));
   const lastLog = log.length ? new Date(log[log.length - 1].at).getTime() : start;
-  const end = Math.max(d.ended_at ? new Date(d.ended_at).getTime() : lastLog, start + 60_000);
+  const end = Math.max(ended_at ? new Date(ended_at).getTime() : lastLog, start + 60_000);
 
   if (!log.length) {
-    return { segments: [{ from: start, to: end, state: d.state ?? "present" }], start, end };
+    return { segments: [{ from: start, to: end, state: "present" }], start, end };
   }
   const segments: Segment[] = [];
   const push = (from: number, to: number, state: SegState) => {
@@ -59,14 +74,20 @@ function hourTicks(start: number, end: number): number[] {
 export function SessionTimeline({ sessionId }: { sessionId: string }) {
   const q = useSessionDetail(sessionId);
 
-  const built = useMemo(() => (q.data ? buildSegments(q.data) : null), [q.data]);
+  const built = useMemo(() => {
+    if (!q.data) return null;
+    const b = bounds(q.data);
+    return { ...b, ...buildSegments(q.data, b.started_at, b.ended_at) };
+  }, [q.data]);
 
   if (q.isLoading) return <Skeleton className="h-28 w-full" />;
   if (q.isError || !q.data || !built) {
     return <ErrorState error={q.error} onRetry={() => q.refetch()} feature="The session timeline" />;
   }
   const d = q.data;
-  const { segments, start, end } = built;
+  const { segments, start, end, started_at, ended_at } = built;
+  const minutes = (state: SegState) =>
+    segments.filter((x) => x.state === state).reduce((n, x) => n + (x.to - x.from) / 60_000, 0);
   const span = end - start;
   const ticks = hourTicks(start, end);
   const used = new Set(segments.map((s) => s.state));
@@ -74,16 +95,16 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-3 gap-2 text-center">
-        <Stat label="At desk" value={formatMinutes(d.present_minutes || d.minutes, "0m")} tone="success" />
-        <Stat label="Away" value={formatMinutes(d.away_minutes, "0m")} tone="warn" />
-        <Stat label="Counted" value={formatMinutes(d.minutes, "0m")} tone="neutral" />
+        <Stat label="At desk" value={formatMinutes(minutes("present"), "0m")} tone="success" />
+        <Stat label="Away" value={formatMinutes(minutes("away"), "0m")} tone="warn" />
+        <Stat label="No signal" value={formatMinutes(minutes("silent"), "0m")} tone="neutral" />
       </div>
 
       <div>
         <div
           className="relative h-9 overflow-hidden rounded-lg bg-surface-2"
           role="img"
-          aria-label={`Timeline from ${fmtTime(d.started_at)} to ${fmtTime(new Date(end).toISOString())}`}
+          aria-label={`Timeline from ${fmtTime(started_at)} to ${fmtTime(new Date(end).toISOString())}`}
         >
           {segments.map((s, i) => (
             <div
@@ -100,7 +121,7 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
           ))}
         </div>
         <div className="relative mt-1 h-4 text-[11px] text-muted tabular-nums">
-          <span className="absolute left-0">{fmtTime(d.started_at)}</span>
+          <span className="absolute left-0">{fmtTime(started_at)}</span>
           {ticks.map((t) => {
             const pos = ((t - start) / span) * 100;
             if (pos < 12 || pos > 88) return null;
@@ -110,7 +131,7 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
               </span>
             );
           })}
-          <span className="absolute right-0">{d.ended_at ? fmtTime(d.ended_at) : "now"}</span>
+          <span className="absolute right-0">{ended_at ? fmtTime(ended_at) : "now"}</span>
         </div>
         <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
           {(["present", "away", "outside", "silent"] as SegState[])
@@ -125,14 +146,7 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
         </ul>
       </div>
 
-      {d.check_in && (
-        <p className="text-xs text-muted">
-          Checked in {d.check_in.distance_m != null ? `${Math.round(d.check_in.distance_m)} m from the office centre` : ""}
-          {d.check_in.best_rssi != null ? `, desk signal ${d.check_in.best_rssi} dBm` : ""}.
-        </p>
-      )}
-
-      {d.presence_log.length > 0 ? (
+      {d.samples.length > 0 ? (
         <div>
           <h4 className="mb-2 text-xs font-medium tracking-wide text-muted uppercase">Presence log</h4>
           <div className="scroll-thin max-h-72 overflow-auto rounded-lg border border-line">
@@ -146,12 +160,12 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
                 </tr>
               </thead>
               <tbody>
-                {d.presence_log.map((e, i) => (
+                {d.samples.map((e, i) => (
                   <tr key={i} className="border-t border-line">
                     <td className="px-3 py-1.5 tabular-nums">{fmtTime(e.at)}</td>
                     <td className="px-3 py-1.5">
-                      <Badge tone={TONE[e.state]} dot>
-                        {SESSION_STATE_LABEL[e.state]}
+                      <Badge tone={TONE[e.state] ?? "neutral"} dot>
+                        {SESSION_STATE_LABEL[e.state] ?? e.state}
                       </Badge>
                     </td>
                     <td className="px-3 py-1.5 text-right text-muted tabular-nums">
@@ -168,9 +182,7 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
         </div>
       ) : (
         <p className="text-sm text-muted">
-          {d.source === "request"
-            ? "This time was added by an approved correction request, so there is no presence log."
-            : "No presence log is stored for this session (it may be older than the retention period)."}
+          No presence log is stored for this session (remote or corrected time has none, and old logs are removed after the retention period).
         </p>
       )}
     </div>

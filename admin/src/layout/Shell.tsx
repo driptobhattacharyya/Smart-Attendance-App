@@ -51,7 +51,7 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
   const { can, canAny } = useAuth();
   const approver = canAny(P.approveTeam, P.approveOrg);
   const requests = useRequests(approver);
-  const pending = requests.data?.filter((r) => r.status === "Pending").length ?? 0;
+  const pending = requests.data?.filter((r) => r.status === "pending").length ?? 0;
 
   const items: NavItem[] = [
     { to: "/", label: "Overview", icon: <LayoutDashboard />, end: true },
