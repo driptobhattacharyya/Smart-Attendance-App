@@ -1,18 +1,16 @@
 import { useMemo } from "react";
 import { useSessionDetail } from "../api/attendance";
-import type { PresenceSample, SessionDetail, SessionState } from "../api/attendance";
+import type { SessionDetail, SessionState } from "../api/attendance";
 import { fmtTime, formatMinutes, SESSION_STATE_LABEL, signalLevel } from "../lib/format";
 import { Badge, ErrorState, SignalBars, Skeleton } from "../ui/misc";
 import type { Tone } from "../ui/misc";
 
-const GRACE_MS = 15 * 60_000;
-type SegState = SessionState | "silent";
+type SegState = SessionState;
 
 const COLOR: Record<SegState, string> = {
   present: "var(--success)",
   away: "var(--warn)",
   outside: "var(--danger)",
-  silent: "var(--line-strong)",
 };
 const TONE: Record<SessionState, Tone> = { present: "success", away: "warn", outside: "danger" };
 
@@ -33,32 +31,33 @@ function bounds(d: SessionDetail): { started_at: string; ended_at: string | null
   };
 }
 
+/**
+ * Segments follow the session's presence_changed events, the same cuts the server's engine uses to
+ * count worked and away minutes, so the bar agrees with the day totals and survives sample retention.
+ */
 function buildSegments(
   d: SessionDetail,
   started_at: string,
   ended_at: string | null,
 ): { segments: Segment[]; start: number; end: number } {
   const start = new Date(started_at).getTime();
-  const log: PresenceSample[] = [...d.samples].sort((a, b) => +new Date(a.at) - +new Date(b.at));
-  const lastLog = log.length ? new Date(log[log.length - 1].at).getTime() : start;
-  const end = Math.max(ended_at ? new Date(ended_at).getTime() : lastLog, start + 60_000);
+  const changes = d.events
+    .filter((e) => e.type === "presence_changed" && !e.voided)
+    .map((e) => ({ at: new Date(e.occurred_at).getTime(), state: e.payload.state as SessionState }))
+    .sort((a, b) => a.at - b.at);
+  const lastSample = d.samples.reduce((m, x) => Math.max(m, new Date(x.at).getTime()), start);
+  const last = Math.max(lastSample, changes.length ? changes[changes.length - 1].at : start);
+  const end = Math.max(ended_at ? new Date(ended_at).getTime() : last, start + 60_000);
 
-  if (!log.length) {
-    return { segments: [{ from: start, to: end, state: "present" }], start, end };
-  }
   const segments: Segment[] = [];
-  const push = (from: number, to: number, state: SegState) => {
-    if (to > from) segments.push({ from, to: Math.min(to, end), state });
-  };
-  const first = new Date(log[0].at).getTime();
-  push(start, first, "present"); // checking in requires being at the desk
-  log.forEach((e, i) => {
-    const at = new Date(e.at).getTime();
-    const nextAt = i + 1 < log.length ? new Date(log[i + 1].at).getTime() : end;
-    const credited = Math.min(nextAt, at + GRACE_MS);
-    push(at, credited, e.state);
-    push(credited, nextAt, "silent");
-  });
+  let from = start;
+  let state: SessionState = "present"; // a session opens at the desk (or remote, which never changes)
+  for (const c of changes) {
+    if (c.at > from) segments.push({ from, to: Math.min(c.at, end), state });
+    from = Math.max(from, c.at);
+    state = c.state;
+  }
+  if (end > from) segments.push({ from, to: end, state });
   return { segments, start, end };
 }
 
@@ -97,7 +96,7 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
       <div className="grid grid-cols-3 gap-2 text-center">
         <Stat label="At desk" value={formatMinutes(minutes("present"), "0m")} tone="success" />
         <Stat label="Away" value={formatMinutes(minutes("away"), "0m")} tone="warn" />
-        <Stat label="No signal" value={formatMinutes(minutes("silent"), "0m")} tone="neutral" />
+        <Stat label="Outside" value={formatMinutes(minutes("outside"), "0m")} tone="neutral" />
       </div>
 
       <div>
@@ -115,7 +114,6 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
                 left: `${((s.from - start) / span) * 100}%`,
                 width: `${Math.max(((s.to - s.from) / span) * 100, 0.3)}%`,
                 background: COLOR[s.state],
-                opacity: s.state === "silent" ? 0.55 : 1,
               }}
             />
           ))}
@@ -131,16 +129,15 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
               </span>
             );
           })}
-          <span className="absolute right-0">{ended_at ? fmtTime(ended_at) : "now"}</span>
+          <span className="absolute right-0">{fmtTime(ended_at ?? new Date(end).toISOString())}</span>
         </div>
         <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-          {(["present", "away", "outside", "silent"] as SegState[])
+          {(["present", "away", "outside"] as SegState[])
             .filter((s) => used.has(s))
             .map((s) => (
               <li key={s} className="flex items-center gap-1.5">
-                <span className="size-2.5 rounded-sm" style={{ background: COLOR[s], opacity: s === "silent" ? 0.55 : 1 }} />
+                <span className="size-2.5 rounded-sm" style={{ background: COLOR[s] }} />
                 {SESSION_STATE_LABEL[s]}
-                {s === "silent" && " (phone not reporting)"}
               </li>
             ))}
         </ul>
