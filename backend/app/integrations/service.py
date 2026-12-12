@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ..auth.deps import Ctx
 from ..core.errors import bad_request, forbidden, not_found
@@ -70,4 +70,19 @@ async def revoke_api_key(ctx: Ctx, key_id: uuid.UUID) -> None:
         return
     key.revoked_at = utcnow()
     await ctx.db.flush()
-    await ctx.audit("api_key.revoke", "api_key", key.id, before=_brief(key))
+    await ctx.audit("api_key.revoke", "api_key", key.id, _brief(key), {"reason": "manual"})
+
+
+async def revoke_keys_created_by(ctx: Ctx, user_id: uuid.UUID, reason: str) -> None:
+    """A key never outlives its creator's authority: revoked (visibly, audited) in the caller's
+    transaction when the creator is disabled or loses org.manage."""
+    keys = (
+        await ctx.db.execute(
+            update(ApiKey)
+            .where(ApiKey.created_by == user_id, ApiKey.revoked_at.is_(None))
+            .values(revoked_at=utcnow())
+            .returning(ApiKey)
+        )
+    ).scalars()
+    for key in list(keys):
+        await ctx.audit("api_key.revoke", "api_key", key.id, _brief(key), {"reason": reason})

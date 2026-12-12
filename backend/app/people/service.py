@@ -12,15 +12,21 @@ from sqlalchemy.exc import IntegrityError
 from ..attendance.face_store import delete_enrollment, get_enrollment
 from ..attendance.lifecycle import end_open_session
 from ..auth.deps import Ctx, consent_required_for
-from ..auth.emails import queue_invite_email
+from ..auth.emails import queue_email_changed_notice, queue_invite_email
 from ..auth.models import AuthToken
 from ..auth.preauth import INVITE_PREFIX
 from ..auth.sessions import revoke_user_sessions
 from ..core.errors import AppError, bad_request, conflict, forbidden, not_found
 from ..core.pagination import keyset_page
 from ..core.security import new_token, sha256_hex, utcnow
+from ..integrations.service import revoke_keys_created_by
 from ..places.models import Office
-from ..rbac.permissions import ORG_MANAGE, PEOPLE_MANAGE, PEOPLE_VIEW_TEAM
+from ..rbac.permissions import (
+    KEY_MANAGEABLE_ROLE_PERMISSIONS,
+    ORG_MANAGE,
+    PEOPLE_MANAGE,
+    PEOPLE_VIEW_TEAM,
+)
 from ..rbac.scope import is_in_team, team_user_ids
 from ..tenancy.models import Organization, Role
 from ..tenancy.service import assert_seat_available
@@ -186,6 +192,30 @@ async def _validate_refs(
             raise bad_request("unknown_office", "Office not found")
 
 
+async def assert_caller_may_manage(ctx: Ctx, *role_keys: str | None) -> None:
+    """Every write to a person calls this with the person's current role and any new one.
+
+    People: no extra rule. Anything else (an API key): every role must be no stronger than
+    ``KEY_MANAGEABLE_ROLE_PERMISSIONS``, judged by the stored role rows, not by role names.
+    """
+    if ctx.principal.kind == "user":
+        return
+    wanted = {k for k in role_keys if k is not None}
+    stored = dict(
+        (await ctx.db.execute(select(Role.key, Role.permissions).where(Role.key.in_(wanted)))).all()
+    )
+    for key in sorted(wanted):
+        if key not in stored or not set(stored[key]) <= KEY_MANAGEABLE_ROLE_PERMISSIONS:
+            raise forbidden(
+                "An API key cannot manage people with this role", "role_not_manageable", role=key
+            )
+
+
+async def _role_has(ctx: Ctx, role_key: str, permission: str) -> bool:
+    found = (await ctx.db.execute(select(Role.permissions).where(Role.key == role_key))).scalar()
+    return permission in (found or [])
+
+
 async def issue_invite(ctx: Ctx, user: User) -> None:
     """Invalidate older invites, mint a new single-use token and queue the e-mail."""
     await ctx.db.execute(
@@ -234,6 +264,7 @@ async def create_user(
         department_id=data.department_id,
         office_id=data.office_id,
     )
+    await assert_caller_may_manage(ctx, data.role_key)
     await assert_seat_available(ctx.db, ctx.org)
     code = data.employee_code.strip() if data.employee_code else await _next_employee_code(ctx)
     user = User(
@@ -269,6 +300,7 @@ async def update_user(ctx: Ctx, user_id: uuid.UUID, data: UserUpdate) -> User:
     if user.role_key == "owner" and not ctx.has(ORG_MANAGE):
         raise forbidden("Only an owner can modify an owner")
     changes = data.model_dump(exclude_unset=True)
+    await assert_caller_may_manage(ctx, user.role_key, changes.get("role_key"))
     if not changes:
         return user
     for required in ("name", "email", "employee_code", "role_key"):
@@ -296,6 +328,16 @@ async def update_user(ctx: Ctx, user_id: uuid.UUID, data: UserUpdate) -> User:
     if "role_key" in changes and changes["role_key"] != before["role_key"]:
         # Permissions are read live, but make a demoted user sign in again anyway.
         await revoke_user_sessions(ctx.db, user.id)
+        if not await _role_has(ctx, user.role_key, ORG_MANAGE):
+            await revoke_keys_created_by(ctx, user.id, "creator_lost_org_manage")
+    if user.email != before["email"]:
+        # Links already mailed went to the old address: they die, and the old address is told.
+        await ctx.db.execute(
+            update(AuthToken)
+            .where(AuthToken.user_id == user.id, AuthToken.used_at.is_(None))
+            .values(used_at=func.now())
+        )
+        queue_email_changed_notice(ctx.outbox, to=before["email"], name=user.name)
     await ctx.audit("people.update", "user", user.id, before, snapshot(user))
     return user
 
@@ -326,6 +368,7 @@ async def update_me(ctx: Ctx, name: str | None, phone: str | None, fields: set[s
 
 async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
     user = await get_user(ctx, user_id)
+    await assert_caller_may_manage(ctx, user.role_key)
     if user.id == ctx.user_id:
         raise conflict("cannot_disable_self", "You cannot disable your own account")
     if user.role_key == "owner":
@@ -354,6 +397,7 @@ async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
         .where(AuthToken.user_id == user.id, AuthToken.used_at.is_(None))
         .values(used_at=func.now())
     )
+    await revoke_keys_created_by(ctx, user.id, "creator_disabled")
     await ctx.db.flush()
     await ctx.audit(
         "people.disable",
@@ -367,6 +411,7 @@ async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
 
 async def enable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
     user = await get_user(ctx, user_id)
+    await assert_caller_may_manage(ctx, user.role_key)
     if user.status != "disabled":
         return user
     if user.role_key == "owner" and not ctx.has(ORG_MANAGE):
@@ -384,6 +429,7 @@ async def enable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
 
 async def resend_invite(ctx: Ctx, user_id: uuid.UUID) -> None:
     user = await get_user(ctx, user_id)
+    await assert_caller_may_manage(ctx, user.role_key)
     if user.status != "invited":
         raise conflict("not_invited", "Only invited users can be sent an invite")
     await issue_invite(ctx, user)

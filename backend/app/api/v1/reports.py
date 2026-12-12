@@ -14,7 +14,8 @@ from ...rbac.permissions import ATTENDANCE_VIEW_ORG, ATTENDANCE_VIEW_TEAM, REPOR
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 Viewer = Annotated[Ctx, Depends(require_any_permission(ATTENDANCE_VIEW_TEAM, ATTENDANCE_VIEW_ORG))]
-# Also usable with an API key (see rbac.deps): aggregate reports only, not session detail.
+# Also usable with an API key (see rbac.deps): dashboard and timesheet, not the live presence
+# board or session detail (real-time monitoring data an integration does not need).
 KeyViewer = Annotated[
     Ctx, Depends(require_any_permission(ATTENDANCE_VIEW_TEAM, ATTENDANCE_VIEW_ORG, api_key=True))
 ]
@@ -23,7 +24,7 @@ KeyExporter = Annotated[Ctx, Depends(require_permission(REPORTS_EXPORT, api_key=
 
 @router.get("/presence")
 async def presence(
-    ctx: KeyViewer,
+    ctx: Viewer,
     office_id: uuid.UUID | None = None,
     department_id: uuid.UUID | None = None,
     status: str | None = Query(

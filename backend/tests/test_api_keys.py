@@ -31,7 +31,6 @@ KEY_ROUTES = {
     ("POST", "/api/v1/departments"),
     ("PATCH", "/api/v1/departments/{department_id}"),
     ("DELETE", "/api/v1/departments/{department_id}"),
-    ("GET", "/api/v1/reports/presence"),
     ("GET", "/api/v1/reports/dashboard"),
     ("GET", "/api/v1/reports/timesheet"),
     ("GET", "/api/v1/reports/export.csv"),
@@ -247,8 +246,6 @@ async def test_a_key_sees_only_its_own_organization(make_org, client):
     assert amy["id"] in {row["user_id"] for row in sheet["rows"]}
     csv = await client.get(f"{API}/reports/export.csv?start={day}&end={day}", headers=h)
     assert csv.status_code == 200 and "Amy" in csv.text and "Bob" not in csv.text
-    board = (await client.get(f"{API}/reports/presence", headers=h)).json()
-    assert {row["user_id"] for row in board} <= {a.users["owner"]["id"], amy["id"]}
 
 
 async def test_a_key_is_limited_to_its_own_permissions(org, client):
@@ -281,6 +278,7 @@ async def test_user_only_routes_refuse_keys(org, client):
         ("POST", "/integrations/api-keys"),
         ("DELETE", f"/integrations/api-keys/{uuid.uuid4()}"),
         ("PATCH", "/org"),
+        ("GET", "/reports/presence"),  # live monitoring data stays with people
     ):
         r = await client.request(
             method, API + path, json={"name": "K", "permissions": ["people.manage"]}, headers=h
@@ -436,3 +434,169 @@ async def test_migration_gives_existing_owner_roles_integrations_read(
     assert await owner_conn.fetch(holders, team_org.id) == []
     await asyncio.to_thread(command.upgrade, cfg, "head")
     assert [r["key"] for r in await owner_conn.fetch(holders, team_org.id)] == ["owner"]
+
+
+# ------------------------------------------------------- a key is weaker than any administrator
+
+
+async def test_a_key_cannot_take_over_or_mint_an_administrator(team_org, client, mailbox):
+    h = auth(await make_key(team_org, client))
+    attacker = "attacker@evil.example.com"
+    admin = team_org.users["admin"]
+
+    # A: create an admin with the attacker's address (the invite would go there).
+    r = await client.post(
+        f"{API}/people", json={"name": "X", "email": attacker, "role_key": "admin"}, headers=h
+    )
+    assert r.status_code == 403 and error_code(r) == "role_not_manageable"
+    # B: move an admin's address to the attacker, then ask for a reset link.
+    r = await client.patch(f"{API}/people/{admin['id']}", json={"email": attacker}, headers=h)
+    assert r.status_code == 403 and error_code(r) == "role_not_manageable"
+    await client.post(f"{API}/auth/password/forgot", json={"email": attacker})
+    # C: promote someone the attacker controls.
+    emp = team_org.users["emp1"]["id"]
+    r = await client.patch(f"{API}/people/{emp}", json={"role_key": "admin"}, headers=h)
+    assert r.status_code == 403 and error_code(r) == "role_not_manageable"
+    assert mailbox.to(attacker) == []
+
+    # Nor touch administrators or owners in any other way.
+    for target in (admin["id"], team_org.users["owner"]["id"]):
+        for action in ("disable", "enable"):
+            r = await client.post(f"{API}/people/{target}/{action}", headers=h)
+            assert r.status_code == 403 and error_code(r) == "role_not_manageable", action
+        r = await client.patch(f"{API}/people/{target}", json={"phone": "1"}, headers=h)
+        assert r.status_code == 403
+    me = (await client.get(f"{API}/people/{admin['id']}", headers=team_org.owner_headers)).json()
+    assert me["email"] == admin["email"] and me["status"] == "active"
+    assert (await client.get(f"{API}/people/{emp}", headers=team_org.owner_headers)).json()[
+        "role_key"
+    ] == "employee"
+
+
+async def test_a_key_manages_employees_and_managers_judged_by_stored_roles(
+    team_org, client, owner_conn
+):
+    h = auth(await make_key(team_org, client))
+    for role in ("employee", "manager"):
+        r = await client.post(
+            f"{API}/people",
+            json={"name": role, "email": f"{role}@new.example.com", "role_key": role},
+            headers=h,
+        )
+        assert r.status_code == 201, r.text
+    boss = team_org.users["boss"]["id"]  # a manager
+    assert (await client.patch(f"{API}/people/{boss}", json={"phone": "9"}, headers=h)).is_success
+    emp = team_org.users["emp1"]["id"]
+    r = await client.patch(f"{API}/people/{emp}", json={"role_key": "manager"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert (await client.post(f"{API}/people/{boss}/disable", headers=h)).is_success
+    assert (await client.post(f"{API}/people/{boss}/enable", headers=h)).is_success
+
+    # Custom roles count by what they hold, not by name.
+    await owner_conn.execute(
+        "INSERT INTO roles (org_id, key, name, permissions) VALUES "
+        "($1::uuid, 'auditor', 'Auditor', ARRAY['attendance.self', 'audit.view']), "
+        "($1::uuid, 'helper', 'Helper', ARRAY['attendance.self'])",
+        team_org.id,
+    )
+    r = await client.patch(f"{API}/people/{emp}", json={"role_key": "auditor"}, headers=h)
+    assert r.status_code == 403 and error_code(r) == "role_not_manageable"
+    r = await client.patch(f"{API}/people/{emp}", json={"role_key": "helper"}, headers=h)
+    assert r.status_code == 200
+    # Strengthening the manager role puts every manager out of a key's reach.
+    await owner_conn.execute(
+        "UPDATE roles SET permissions = permissions || ARRAY['people.manage'] WHERE key = 'manager'"
+    )
+    r = await client.patch(f"{API}/people/{boss}", json={"phone": "8"}, headers=h)
+    assert r.status_code == 403 and error_code(r) == "role_not_manageable"
+
+
+async def test_an_email_change_tells_the_old_address_and_kills_its_links(team_org, client, mailbox):
+    emp = team_org.users["emp1"]
+    old = emp["email"]
+    await client.post(f"{API}/auth/password/forgot", json={"email": old})
+    reset = re.search(r"Token: (\S+)", mailbox.to(old)[-1].body).group(1)
+
+    r = await client.patch(
+        f"{API}/people/{emp['id']}",
+        json={"email": "moved@example.com"},
+        headers=team_org.owner_headers,
+    )
+    assert r.status_code == 200, r.text
+    notice = mailbox.to(old)[-1]
+    assert "e-mail address on your Attendify account was changed" in notice.body
+    assert "http" not in notice.body and "Token" not in notice.body
+    assert mailbox.to("moved@example.com") == []
+    r = await client.post(
+        f"{API}/auth/password/reset", json={"token": reset, "new_password": "another-password!"}
+    )
+    assert r.status_code == 400  # the link mailed to the old address is dead
+    # An update that does not change the address sends nothing.
+    before = len(mailbox.outbox)
+    await client.patch(
+        f"{API}/people/{emp['id']}",
+        json={"email": "MOVED@example.com"},
+        headers=team_org.owner_headers,
+    )
+    assert len(mailbox.outbox) == before
+
+
+async def test_keys_are_revoked_when_their_creator_is_disabled_or_demoted(org, client, owner_conn):
+    for who in ("first", "second"):
+        await org.add_user(who, role="owner")
+    keys = {}
+    for who in ("first", "second"):
+        r = await client.post(
+            f"{API}/integrations/api-keys",
+            json={"name": who, "permissions": ["people.manage"]},
+            headers=org.headers[who],
+        )
+        keys[who] = r.json()
+    other = await make_key(org, client)  # the original owner's: untouched
+
+    h = org.owner_headers
+    first, second = org.users["first"]["id"], org.users["second"]["id"]
+    assert (await client.post(f"{API}/people/{first}/disable", headers=h)).is_success
+    r = await client.patch(f"{API}/people/{second}", json={"role_key": "admin"}, headers=h)
+    assert r.status_code == 200, r.text
+
+    for who in ("first", "second"):
+        r = await client.get(f"{API}/people", headers=auth(keys[who]))
+        assert r.status_code == 401 and error_code(r) == "invalid_api_key", who
+    assert (await client.get(f"{API}/people", headers=auth(other))).status_code == 200
+    listed = (await client.get(f"{API}/integrations/api-keys", headers=h)).json()["items"]
+    revoked = {k["name"] for k in listed if k["revoked_at"]}
+    assert revoked == {"first", "second"}
+    reasons = await owner_conn.fetch(
+        "SELECT target_id, after->>'reason' AS reason FROM audit_log "
+        "WHERE action = 'api_key.revoke' ORDER BY at"
+    )
+    assert [(r["target_id"], r["reason"]) for r in reasons] == [
+        (keys["first"]["id"], "creator_disabled"),
+        (keys["second"]["id"], "creator_lost_org_manage"),
+    ]
+
+
+async def test_requests_can_revoke_a_key_but_never_rewrite_one(org, client, cluster):
+    import asyncpg
+
+    key = await make_key(org, client)
+    conn = await asyncpg.connect(cluster.app_url.replace("+asyncpg", ""))
+    try:
+        for column, value in (
+            ("permissions", "ARRAY['people.manage']"),
+            ("token_hash", "'x'"),
+            ("last_used_at", "now()"),
+        ):
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL app.org_id = '{org.id}'")
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await conn.execute(f"UPDATE api_keys SET {column} = {value}")
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL app.org_id = '{org.id}'")
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await conn.execute("DELETE FROM api_keys")
+    finally:
+        await conn.close()
+    r = await client.delete(f"{API}/integrations/api-keys/{key['id']}", headers=org.owner_headers)
+    assert r.status_code == 204

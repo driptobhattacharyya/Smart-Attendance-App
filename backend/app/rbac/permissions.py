@@ -49,6 +49,19 @@ API_KEY_PERMISSIONS: tuple[str, ...] = (
     INTEGRATIONS_READ,
 )
 
+# An API key may only manage people whose role is no stronger than this (the builtin manager and
+# employee roles, or a custom role within them): a key lives in a third-party system and must
+# never be able to take over, create or promote an administrator.
+KEY_MANAGEABLE_ROLE_PERMISSIONS: frozenset[str] = frozenset(
+    {
+        ATTENDANCE_SELF,
+        ATTENDANCE_VIEW_TEAM,
+        REQUESTS_APPROVE_TEAM,
+        PEOPLE_VIEW_TEAM,
+        REPORTS_EXPORT,
+    }
+)
+
 # integrations.read only matters to whoever mints keys (org.manage), so admins do not get it.
 _ADMIN = tuple(p for p in ALL_PERMISSIONS if p not in (ORG_MANAGE, INTEGRATIONS_READ))
 _MANAGER = (

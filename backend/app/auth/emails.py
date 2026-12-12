@@ -21,6 +21,16 @@ def queue_reset_email(
     )
 
 
+def queue_email_changed_notice(outbox: Outbox, *, to: str, name: str) -> None:
+    """To the *old* address. Deliberately no link and no token."""
+    outbox.add(
+        to,
+        "Your Attendify e-mail address was changed",
+        f"Hi {name},\n\nThe e-mail address on your Attendify account was changed. Contact your "
+        "administrator if this was not expected.\n",
+    )
+
+
 def queue_invite_email(
     outbox: Outbox, settings: Settings, *, to: str, name: str, org_name: str, token: str
 ) -> None:

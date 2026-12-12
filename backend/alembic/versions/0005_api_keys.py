@@ -7,7 +7,7 @@ Revises: 0004
 from sqlalchemy import text
 
 from alembic import op
-from app.core.rls import tenant_table_statements
+from app.core.rls import APP_ROLE, tenant_table_statements
 
 revision = "0005"
 down_revision = "0004"
@@ -49,11 +49,15 @@ def upgrade() -> None:
         )""",
         "CREATE UNIQUE INDEX api_keys_token_hash_key ON api_keys (token_hash)",
         "CREATE INDEX api_keys_org_created_idx ON api_keys (org_id, created_at DESC, id DESC)",
-        # Keys are revoked, never deleted.
-        *tenant_table_statements("api_keys", app_privileges="SELECT, INSERT, UPDATE"),
+        # Requests may only create and revoke keys (never delete, or rewrite a hash or the
+        # permissions); last_used_at is written by the system role at lookup.
+        *tenant_table_statements("api_keys", app_privileges="SELECT, INSERT"),
+        f"GRANT UPDATE (revoked_at) ON api_keys TO {APP_ROLE}",
+        # NOT VALID: no scan of the append-only table under the ACCESS EXCLUSIVE lock; it is
+        # validated below, outside this transaction.
         "ALTER TABLE audit_log DROP CONSTRAINT audit_log_actor_kind_check",
         "ALTER TABLE audit_log ADD CONSTRAINT audit_log_actor_kind_check "
-        "CHECK (actor_kind IN ('user', 'system', 'device', 'api_key'))",
+        "CHECK (actor_kind IN ('user', 'system', 'device', 'api_key')) NOT VALID",
         # Existing organizations: the owner role gains integrations.read, as new signups do.
         # Admin and custom roles are left alone.
         *_owner_roles(
@@ -63,6 +67,10 @@ def upgrade() -> None:
     ]
     for statement in statements:
         op.execute(text(statement))
+    # Its own transaction (SHARE UPDATE EXCLUSIVE only), so audit writes are not blocked while it
+    # scans. It cannot fail: the new rule is wider than the old, already validated one.
+    with op.get_context().autocommit_block():
+        op.execute(text("ALTER TABLE audit_log VALIDATE CONSTRAINT audit_log_actor_kind_check"))
 
 
 def downgrade() -> None:
