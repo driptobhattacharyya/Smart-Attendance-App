@@ -31,6 +31,7 @@ from .schemas import MeOut, OfficeBrief, OrgBrief, UserCreate, UserUpdate
 def snapshot(user: User) -> dict[str, Any]:
     return {
         "employee_code": user.employee_code,
+        "external_id": user.external_id,
         "email": user.email,
         "name": user.name,
         "phone": user.phone,
@@ -66,6 +67,7 @@ async def list_people(
     office_id: uuid.UUID | None,
     manager_id: uuid.UUID | None,
     role_key: str | None,
+    external_id: str | None = None,
     limit: int | None,
     cursor: str | None,
 ) -> tuple[list[User], str | None]:
@@ -91,6 +93,7 @@ async def list_people(
         (User.office_id, office_id),
         (User.manager_id, manager_id),
         (User.role_key, role_key),
+        (User.external_id, external_id),
     ):
         if value is not None:
             stmt = stmt.where(column == value)
@@ -104,8 +107,8 @@ async def me(ctx: Ctx) -> MeOut:
     base = {
         c: getattr(user, c)
         for c in (
-            "id employee_code email name phone status role_key manager_id department_id "
-            "office_id last_login_at created_at"
+            "id employee_code external_id email name phone status role_key manager_id "
+            "department_id office_id last_login_at created_at"
         ).split()
     }
     office = None
@@ -212,6 +215,8 @@ def _integrity_conflict(exc: IntegrityError) -> AppError:
     text = str(exc.orig)
     if "users_email_key" in text:
         return conflict("email_taken", "A user with this email already exists")
+    if "users_org_external_id_key" in text:
+        return conflict("external_id_taken", "That external ID is already in use")
     if "employee_code" in text:
         return conflict("employee_code_taken", "That employee code is already in use")
     return conflict("conflict", "The change conflicts with existing data")
@@ -238,6 +243,7 @@ async def create_user(
         email=data.email.lower(),
         name=data.name.strip(),
         phone=data.phone,
+        external_id=data.external_id,
         password_hash=await ctx.hasher.hash(password) if password else None,
         status="active" if password else "invited",
         role_key=data.role_key,

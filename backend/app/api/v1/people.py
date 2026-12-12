@@ -55,6 +55,7 @@ async def list_people(
     office_id: uuid.UUID | None = None,
     manager_id: uuid.UUID | None = None,
     role_key: str | None = None,
+    external_id: str | None = Query(default=None, max_length=120),
     limit: int | None = Query(default=None, ge=1, le=200),
     cursor: str | None = None,
 ):
@@ -66,6 +67,7 @@ async def list_people(
         office_id=office_id,
         manager_id=manager_id,
         role_key=role_key,
+        external_id=external_id,
         limit=limit,
         cursor=cursor,
     )

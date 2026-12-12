@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+
+# Trimmed, never empty (a blank value is a validation error; null clears it on update).
+ExternalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
 class UserOut(BaseModel):
@@ -14,6 +17,7 @@ class UserOut(BaseModel):
 
     id: uuid.UUID
     employee_code: str
+    external_id: str | None
     email: str
     name: str
     phone: str | None
@@ -59,6 +63,7 @@ class UserCreate(BaseModel):
     email: EmailStr
     employee_code: str | None = Field(default=None, min_length=1, max_length=40)
     phone: str | None = Field(default=None, max_length=40)
+    external_id: ExternalId | None = None
     role_key: str = Field(default="employee", max_length=40)
     manager_id: uuid.UUID | None = None
     department_id: uuid.UUID | None = None
@@ -72,6 +77,7 @@ class UserUpdate(BaseModel):
     email: EmailStr | None = None
     employee_code: str | None = Field(default=None, min_length=1, max_length=40)
     phone: str | None = Field(default=None, max_length=40)
+    external_id: ExternalId | None = None
     role_key: str | None = Field(default=None, max_length=40)
     manager_id: uuid.UUID | None = None
     department_id: uuid.UUID | None = None

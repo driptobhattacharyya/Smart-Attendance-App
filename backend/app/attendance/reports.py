@@ -672,6 +672,7 @@ async def timesheet(
                 "user_id": u.id,
                 "name": u.name,
                 "employee_code": u.employee_code,
+                "external_id": u.external_id,
                 "cells": cells,
                 "totals": totals,
             }
@@ -695,6 +696,7 @@ CSV_COLUMNS = [
     "early_leave_minutes",
     "overtime_minutes",
     "flags",
+    "external_id",
 ]
 
 
@@ -784,6 +786,7 @@ async def export_csv(
                     *times,
                     *numbers,
                     csv_text(" ".join(d.flags)),
+                    csv_text(u.external_id),
                 ]
             )
     await ctx.audit(

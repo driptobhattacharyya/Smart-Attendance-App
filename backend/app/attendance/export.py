@@ -73,8 +73,8 @@ async def export_me(ctx: Ctx) -> dict[str, Any]:
         "profile": {
             c: getattr(user, c)
             for c in (
-                "id employee_code email name phone status role_key manager_id department_id "
-                "office_id created_at"
+                "id employee_code external_id email name phone status role_key manager_id "
+                "department_id office_id created_at"
             ).split()
         },
         # Embedding values are never exported: only the fact (and date) of enrolment.
