@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import smtplib
+import ssl
 from dataclasses import dataclass, field
 from email.message import EmailMessage as MimeMessage
 from typing import Protocol
@@ -43,6 +44,9 @@ class CapturingEmailSender:
         return [m for m in self.outbox if m.to.lower() == address.lower()]
 
 
+LOOPBACK = ("localhost", "127.0.0.1", "::1")  # local mail catchers may skip TLS
+
+
 class SmtpEmailSender:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -52,13 +56,17 @@ class SmtpEmailSender:
         mime = MimeMessage()
         mime["From"], mime["To"], mime["Subject"] = s.email_from, message.to, message.subject
         mime.set_content(message.body)
-        if s.smtp_port == 465:
-            client = smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, timeout=15)
+        ctx = ssl.create_default_context()  # verifies the certificate and hostname
+        implicit = s.smtp_port == 465
+        if s.smtp_username and not (implicit or s.smtp_starttls) and s.smtp_host not in LOOPBACK:
+            raise RuntimeError("Refusing SMTP login over an unencrypted connection")
+        if implicit:
+            client = smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, timeout=15, context=ctx)
         else:
             client = smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=15)
         with client:
-            if s.smtp_port != 465 and s.smtp_starttls:
-                client.starttls()
+            if not implicit and s.smtp_starttls:
+                client.starttls(context=ctx)
             if s.smtp_username:
                 client.login(s.smtp_username, s.smtp_password)
             client.send_message(mime)
