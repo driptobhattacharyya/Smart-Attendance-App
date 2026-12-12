@@ -19,7 +19,15 @@ from ..places.models import Office
 from ..rbac.permissions import ATTENDANCE_CORRECT
 from .models import AttendanceEvent
 from .schemas import EventOut, IntervalCorrectionIn, VoidEventIn
-from .store import append_event, get_user, local_date, lock_user, office_info, recompute_days
+from .store import (
+    append_event,
+    assert_unlocked,
+    get_user,
+    local_date,
+    lock_user,
+    office_info,
+    recompute_days,
+)
 
 
 async def _target(ctx: Ctx, user_id: uuid.UUID) -> User:
@@ -45,6 +53,7 @@ async def add_interval(ctx: Ctx, data: IntervalCorrectionIn) -> EventOut:
     await lock_user(ctx.db, ctx.org_id, user.id)
     office = await _office(ctx, user)
     day = local_date(data.start, office_info(office).timezone)
+    await assert_unlocked(ctx.db, day)
     event = await append_event(
         ctx.db,
         org_id=ctx.org_id,
@@ -88,6 +97,7 @@ async def void_event(ctx: Ctx, data: VoidEventIn) -> EventOut:
     ).scalar_one()
     if already:
         raise conflict("already_voided", "That event is already voided")
+    await assert_unlocked(ctx.db, target.day)
     office = await _office(ctx, user)
     event = await append_event(
         ctx.db,

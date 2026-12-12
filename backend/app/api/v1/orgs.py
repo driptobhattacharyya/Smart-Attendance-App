@@ -9,9 +9,9 @@ from ...core.config import Settings
 from ...core.db import Database, get_database, get_settings_dep
 from ...people.schemas import UserOut
 from ...rbac.deps import require_permission
-from ...rbac.permissions import ORG_MANAGE
+from ...rbac.permissions import ORG_MANAGE, POLICIES_MANAGE
 from ...tenancy import service
-from ...tenancy.schemas import OrgOut, OrgUpdate, SignupIn, SignupOut
+from ...tenancy.schemas import AttendanceLockIn, OrgOut, OrgUpdate, SignupIn, SignupOut
 from ...tenancy.signup import signup_org
 
 router = APIRouter(tags=["tenancy"])
@@ -53,3 +53,10 @@ async def patch_org(data: OrgUpdate, ctx: Annotated[Ctx, Depends(require_permiss
         settings=data.settings,
         bump_consent_version=data.bump_consent_version,
     )
+
+
+@router.put("/orgs/current/attendance-lock", response_model=OrgOut)
+async def put_attendance_lock(
+    data: AttendanceLockIn, ctx: Annotated[Ctx, Depends(require_permission(POLICIES_MANAGE))]
+):
+    return await service.set_attendance_lock(ctx, data.locked_through)

@@ -28,9 +28,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from ..core.errors import conflict
 from ..core.security import utcnow
 from ..people.models import User
 from ..places.models import Office
+from ..tenancy.models import Organization
 from .engine import DayRecord, Event, OfficeInfo, SamplesSummary, compute_day
 from .models import (
     CLOSE_TYPES,
@@ -48,6 +50,24 @@ async def lock_user(db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> 
         text("SELECT pg_advisory_xact_lock(hashtextextended(CAST(:key AS text), 0))"),
         {"key": f"attendance:{org_id}:{user_id}"},
     )
+
+
+async def locked_through(db: AsyncSession) -> date | None:
+    """The organization's payroll lock date: every attendance day on or before it is frozen."""
+    return (await db.execute(select(Organization.attendance_locked_through))).scalar_one()
+
+
+async def assert_unlocked(db: AsyncSession, *days: date) -> None:
+    """Refuse (409 ``period_locked``) a deliberate change to a day on or before the lock. Call it
+    before appending any event. Automatic paths (check-out, heartbeat, expiry, jobs) do not call
+    it: they still record events, and ``recompute_days`` leaves locked days' stored rows alone."""
+    lock = await locked_through(db)
+    if lock is not None and any(d <= lock for d in days):
+        raise conflict(
+            "period_locked",
+            f"Attendance is locked through {lock.isoformat()}",
+            locked_through=lock.isoformat(),
+        )
 
 
 def office_info(office: Office | None) -> OfficeInfo:
@@ -242,7 +262,8 @@ async def recompute_days(
 ) -> dict[date, DayRecord]:
     """Rebuild ``attendance_days`` rows of one user from the event log. Runs inside the caller's
     transaction. Days with no activity that are not over yet are not stored (a row would say
-    "absent" for a day that has not happened)."""
+    "absent" for a day that has not happened). Days on or before the payroll lock are computed and
+    returned but never stored: this is the one place every writer funnels through."""
     day_list = sorted(set(days))
     if not day_list:
         return {}
@@ -282,6 +303,7 @@ async def recompute_days(
         last_at = {sid: at for sid, at in rows}
     leave = await approved_request_days(db, user.id, "leave", day_list[0], day_list[-1])
     today = local_date(now, info.timezone)
+    lock = await locked_through(db) if persist else None
 
     results: dict[date, DayRecord] = {}
     for day in day_list:
@@ -296,7 +318,7 @@ async def recompute_days(
             on_leave=day in leave,
         )
         results[day] = record
-        if not persist:
+        if not persist or (lock is not None and day <= lock):
             continue
         if not record.has_activity and record.status == "absent" and day >= today:
             await db.execute(

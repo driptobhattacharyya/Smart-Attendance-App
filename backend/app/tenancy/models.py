@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import ARRAY, Boolean, DateTime, Integer, Text, func, text
+from sqlalchemy import ARRAY, Boolean, Date, DateTime, Integer, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +22,7 @@ class Organization(Base):
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB)
     employee_seq: Mapped[int] = mapped_column(Integer, default=0)
     consent_version: Mapped[int] = mapped_column(Integer, default=1)
+    attendance_locked_through: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

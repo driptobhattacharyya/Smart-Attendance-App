@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
@@ -29,6 +29,7 @@ class OrgOut(BaseModel):
     modules: dict[str, Any]
     settings: dict[str, Any]
     consent_version: int
+    attendance_locked_through: date | None
     created_at: datetime
 
 
@@ -46,3 +47,7 @@ class OrgUpdate(BaseModel):
     settings: dict[str, Any] | None = None
     # Everyone must accept the consent text again.
     bump_consent_version: bool = False
+
+
+class AttendanceLockIn(BaseModel):
+    locked_through: date | None

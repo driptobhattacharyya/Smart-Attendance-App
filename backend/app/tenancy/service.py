@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import date
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import Ctx
 from ..core.errors import AppError, bad_request
+from ..core.security import utcnow
 from ..people.models import User
+from ..places.models import Office
 from .models import Organization
 
 DEFAULT_MODULES: dict[str, bool] = {
@@ -60,6 +64,7 @@ def org_snapshot(org: Organization) -> dict[str, Any]:
         "modules": org.modules,
         "settings": {k: v for k, v in org.settings.items() if k != "desk_uuid"},
         "consent_version": org.consent_version,
+        "attendance_locked_through": org.attendance_locked_through,
     }
 
 
@@ -89,6 +94,34 @@ async def update_org(ctx: Ctx, *, name, modules, settings, bump_consent_version)
         await ctx.db.execute(update(Organization).where(Organization.id == org.id).values(**values))
         await ctx.db.refresh(org)
         await ctx.audit("org.update", "organization", org.id, before, org_snapshot(org))
+    return org
+
+
+async def set_attendance_lock(ctx: Ctx, locked_through: date | None) -> Organization:
+    org = await get_org(ctx.db)
+    if locked_through is not None:
+        # "Not in the future" in the furthest-ahead office timezone (UTC without offices).
+        zones = set((await ctx.db.execute(select(Office.timezone))).scalars()) or {"UTC"}
+        today = max(utcnow().astimezone(ZoneInfo(z)).date() for z in zones)
+        if locked_through > today:
+            raise bad_request(
+                "lock_in_future", "The lock date cannot be in the future", today=today.isoformat()
+            )
+    before = org.attendance_locked_through
+    if before != locked_through:
+        await ctx.db.execute(
+            update(Organization)
+            .where(Organization.id == org.id)
+            .values(attendance_locked_through=locked_through)
+        )
+        await ctx.db.refresh(org)
+        await ctx.audit(
+            "attendance.lock_moved",
+            "organization",
+            org.id,
+            {"locked_through": before},
+            {"locked_through": locked_through},
+        )
     return org
 
 
