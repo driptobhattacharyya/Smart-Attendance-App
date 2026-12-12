@@ -21,6 +21,7 @@ POLICIES_MANAGE = "policies.manage"
 REPORTS_EXPORT = "reports.export"
 AUDIT_VIEW = "audit.view"
 ORG_MANAGE = "org.manage"
+INTEGRATIONS_READ = "integrations.read"
 
 ALL_PERMISSIONS: tuple[str, ...] = (
     ATTENDANCE_SELF,
@@ -36,9 +37,20 @@ ALL_PERMISSIONS: tuple[str, ...] = (
     REPORTS_EXPORT,
     AUDIT_VIEW,
     ORG_MANAGE,
+    INTEGRATIONS_READ,
 )
 
-_ADMIN = tuple(p for p in ALL_PERMISSIONS if p != ORG_MANAGE)
+# The closed set an API key may hold (docs/integration-v1.md section 2). Migration 0005 repeats it
+# in a CHECK constraint on ``api_keys.permissions``.
+API_KEY_PERMISSIONS: tuple[str, ...] = (
+    PEOPLE_MANAGE,
+    ATTENDANCE_VIEW_ORG,
+    REPORTS_EXPORT,
+    INTEGRATIONS_READ,
+)
+
+# integrations.read only matters to whoever mints keys (org.manage), so admins do not get it.
+_ADMIN = tuple(p for p in ALL_PERMISSIONS if p not in (ORG_MANAGE, INTEGRATIONS_READ))
 _MANAGER = (
     ATTENDANCE_SELF,
     ATTENDANCE_VIEW_TEAM,

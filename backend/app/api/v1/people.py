@@ -26,7 +26,11 @@ from ...rbac.permissions import PEOPLE_MANAGE, PEOPLE_VIEW_TEAM
 router = APIRouter(tags=["people"])
 
 Manager = Annotated[Ctx, Depends(require_permission(PEOPLE_MANAGE))]
-Viewer = Annotated[Ctx, Depends(require_any_permission(PEOPLE_MANAGE, PEOPLE_VIEW_TEAM))]
+# Also usable with an API key (see rbac.deps): keep these to routes audited for key callers.
+KeyManager = Annotated[Ctx, Depends(require_permission(PEOPLE_MANAGE, api_key=True))]
+KeyViewer = Annotated[
+    Ctx, Depends(require_any_permission(PEOPLE_MANAGE, PEOPLE_VIEW_TEAM, api_key=True))
+]
 
 
 @router.get("/people/me", response_model=MeOut)
@@ -48,7 +52,7 @@ async def patch_me(data: MeUpdate, ctx: CurrentCtx):
 
 @router.get("/people", response_model=Page[UserOut])
 async def list_people(
-    ctx: Viewer,
+    ctx: KeyViewer,
     q: str | None = Query(default=None, max_length=100),
     status: str | None = Query(default=None, pattern="^(active|invited|disabled)$"),
     department_id: uuid.UUID | None = None,
@@ -75,7 +79,7 @@ async def list_people(
 
 
 @router.post("/people", response_model=UserOut, status_code=201)
-async def create_person(data: UserCreate, ctx: Manager):
+async def create_person(data: UserCreate, ctx: KeyManager):
     return await service.create_user(ctx, data)
 
 
@@ -85,17 +89,17 @@ async def get_person(user_id: uuid.UUID, ctx: CurrentCtx):
 
 
 @router.patch("/people/{user_id}", response_model=UserOut)
-async def patch_person(user_id: uuid.UUID, data: UserUpdate, ctx: Manager):
+async def patch_person(user_id: uuid.UUID, data: UserUpdate, ctx: KeyManager):
     return await service.update_user(ctx, user_id, data)
 
 
 @router.post("/people/{user_id}/disable", response_model=UserOut)
-async def disable_person(user_id: uuid.UUID, ctx: Manager):
+async def disable_person(user_id: uuid.UUID, ctx: KeyManager):
     return await service.disable_user(ctx, user_id)
 
 
 @router.post("/people/{user_id}/enable", response_model=UserOut)
-async def enable_person(user_id: uuid.UUID, ctx: Manager):
+async def enable_person(user_id: uuid.UUID, ctx: KeyManager):
     return await service.enable_user(ctx, user_id)
 
 
@@ -123,16 +127,16 @@ async def list_departments(ctx: CurrentCtx):
 
 
 @router.post("/departments", response_model=DepartmentOut, status_code=201)
-async def create_department(data: DepartmentIn, ctx: Manager):
+async def create_department(data: DepartmentIn, ctx: KeyManager):
     return await service.create_department(ctx, data.name)
 
 
 @router.patch("/departments/{department_id}", response_model=DepartmentOut)
-async def update_department(department_id: uuid.UUID, data: DepartmentIn, ctx: Manager):
+async def update_department(department_id: uuid.UUID, data: DepartmentIn, ctx: KeyManager):
     return await service.update_department(ctx, department_id, data.name)
 
 
 @router.delete("/departments/{department_id}", status_code=204)
-async def delete_department(department_id: uuid.UUID, ctx: Manager):
+async def delete_department(department_id: uuid.UUID, ctx: KeyManager):
     await service.delete_department(ctx, department_id)
     return Response(status_code=204)

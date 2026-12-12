@@ -14,12 +14,16 @@ from ...rbac.permissions import ATTENDANCE_VIEW_ORG, ATTENDANCE_VIEW_TEAM, REPOR
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 Viewer = Annotated[Ctx, Depends(require_any_permission(ATTENDANCE_VIEW_TEAM, ATTENDANCE_VIEW_ORG))]
-Exporter = Annotated[Ctx, Depends(require_permission(REPORTS_EXPORT))]
+# Also usable with an API key (see rbac.deps): aggregate reports only, not session detail.
+KeyViewer = Annotated[
+    Ctx, Depends(require_any_permission(ATTENDANCE_VIEW_TEAM, ATTENDANCE_VIEW_ORG, api_key=True))
+]
+KeyExporter = Annotated[Ctx, Depends(require_permission(REPORTS_EXPORT, api_key=True))]
 
 
 @router.get("/presence")
 async def presence(
-    ctx: Viewer,
+    ctx: KeyViewer,
     office_id: uuid.UUID | None = None,
     department_id: uuid.UUID | None = None,
     status: str | None = Query(
@@ -33,13 +37,13 @@ async def presence(
 
 
 @router.get("/dashboard")
-async def dashboard(ctx: Viewer, date_: date | None = Query(default=None, alias="date")):
+async def dashboard(ctx: KeyViewer, date_: date | None = Query(default=None, alias="date")):
     return await reports.dashboard(ctx, date_)
 
 
 @router.get("/timesheet")
 async def timesheet(
-    ctx: Viewer,
+    ctx: KeyViewer,
     start: date,
     end: date,
     office_id: uuid.UUID | None = None,
@@ -60,7 +64,7 @@ async def timesheet(
 
 @router.get("/export.csv")
 async def export_csv(
-    ctx: Exporter,
+    ctx: KeyExporter,
     start: date,
     end: date,
     office_id: uuid.UUID | None = None,

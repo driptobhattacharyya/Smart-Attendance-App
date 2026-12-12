@@ -4,7 +4,8 @@
   starts with ``SET LOCAL app.org_id = '<uuid>'``; row level security does the rest.
 * ``attendify_system`` (``Database.system_session``): ``BYPASSRLS``. **Only** the modules listed in
   ``SYSTEM_SESSION_ALLOWED`` may call it (enforced by tests/test_system_session_usage.py):
-  org signup, pre-authentication auth flows, desk device-token flows and internal jobs.
+  org signup, pre-authentication auth flows, desk device-token flows, the API key lookup and
+  internal jobs.
 
 Both engines are built for transaction-mode poolers (Supabase, Neon, RDS Proxy): asyncpg's
 prepared statement cache is off and tenant context is always ``SET LOCAL`` inside a transaction.
@@ -35,6 +36,7 @@ SYSTEM_SESSION_ALLOWED = (
     "tenancy/signup.py",
     "auth/preauth.py",
     "places/desk_system.py",
+    "integrations/keys_system.py",  # API key -> organization, before the tenant is known
     "jobs/",  # step 2: internal scheduled jobs
 )
 

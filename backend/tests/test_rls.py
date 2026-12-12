@@ -77,6 +77,12 @@ async def populate(client, org, mailbox):
         headers=h,
     )
     assert r.status_code == 201, r.text
+    r = await client.post(
+        f"{API}/integrations/api-keys",
+        json={"name": "HRMS", "permissions": ["people.manage"]},
+        headers=h,
+    )
+    assert r.status_code == 201, r.text
 
 
 async def insert_idempotency_row(session_factory, org_id):
@@ -410,7 +416,12 @@ def test_the_allowed_modules_really_exist_and_use_it():
         and rel != "core/db.py"
         and "system_session" in (APP_PKG / rel).read_text()
     ]
-    assert set(users) == {"tenancy/signup.py", "auth/preauth.py", "places/desk_system.py"}
+    assert set(users) == {
+        "tenancy/signup.py",
+        "auth/preauth.py",
+        "places/desk_system.py",
+        "integrations/keys_system.py",
+    }
 
 
 def test_routers_never_touch_the_system_session_directly():

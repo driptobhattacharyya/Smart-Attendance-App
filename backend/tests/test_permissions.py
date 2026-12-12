@@ -90,6 +90,7 @@ async def test_builtin_roles_match_the_architecture_table(team_org, client):
             "reports.export",
             "audit.view",
             "org.manage",
+            "integrations.read",
         },
         "manager": {
             "attendance.self",
@@ -100,7 +101,7 @@ async def test_builtin_roles_match_the_architecture_table(team_org, client):
         },
         "employee": {"attendance.self"},
     }
-    expected["admin"] = expected["owner"] - {"org.manage"}
+    expected["admin"] = expected["owner"] - {"org.manage", "integrations.read"}
     for role, key in (
         ("owner", "owner"),
         ("admin", "admin"),

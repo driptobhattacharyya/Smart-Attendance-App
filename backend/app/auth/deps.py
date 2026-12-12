@@ -17,7 +17,9 @@ from ..core.config import Settings
 from ..core.db import Database
 from ..core.email import Outbox
 from ..core.errors import forbidden, unauthorized
-from ..core.security import PasswordHasher, decode_access_token
+from ..core.security import AccessClaims, PasswordHasher, decode_access_token
+from ..integrations.keys_system import API_KEY_PREFIX, invalid_api_key, resolve_api_key
+from ..integrations.models import ApiKey, live_key
 from ..people.models import User
 from ..tenancy.models import Organization, Role
 from .models import AuthSession, Consent
@@ -27,6 +29,10 @@ bearer = HTTPBearer(auto_error=False)
 
 @dataclass(frozen=True)
 class Principal:
+    """A signed-in user, or (``kind == "api_key"``) an API key: then ``user_id`` and
+    ``session_id`` are the key's id, ``name`` is the key's name and ``role_key``/``email`` are
+    empty. Only routes that opt in with ``require_permission(..., api_key=True)`` ever see one."""
+
     user_id: uuid.UUID
     org_id: uuid.UUID
     role_key: str
@@ -34,6 +40,7 @@ class Principal:
     session_id: uuid.UUID
     name: str
     email: str
+    kind: str = "user"
 
 
 @dataclass
@@ -82,6 +89,7 @@ class Ctx:
             self.db,
             org_id=self.org_id,
             actor_user_id=self.user_id,
+            actor_kind=self.principal.kind,
             action=action,
             target_type=target_type,
             target_id=target_id,
@@ -96,63 +104,110 @@ def client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
-async def get_ctx(
+async def _user_principal(
+    session: AsyncSession, claims: AccessClaims
+) -> tuple[Principal, Organization]:
+    row = (
+        await session.execute(
+            select(User, Role.permissions, Organization)
+            .join(Role, (Role.org_id == User.org_id) & (Role.key == User.role_key))
+            .join(Organization, Organization.id == User.org_id)
+            .where(User.id == claims.user_id)
+        )
+    ).first()
+    if row is None:
+        raise unauthorized("Invalid or expired token", "invalid_token")
+    user, permissions, org = row
+    if user.status != "active":
+        raise unauthorized("Account is not active", "account_inactive")
+    if org.status != "active":
+        raise forbidden("This organization is suspended", "org_suspended")
+    live = (
+        await session.execute(
+            select(AuthSession.id).where(
+                AuthSession.family_id == claims.session_id,
+                AuthSession.user_id == user.id,
+                AuthSession.replaced_by.is_(None),
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > func.now(),
+            )
+        )
+    ).first()
+    if live is None:
+        raise unauthorized("Session ended", "session_revoked")
+    principal = Principal(
+        user_id=user.id,
+        org_id=user.org_id,
+        role_key=user.role_key,
+        permissions=frozenset(permissions),
+        session_id=claims.session_id,
+        name=user.name,
+        email=user.email,
+    )
+    return principal, org
+
+
+async def _key_principal(
+    session: AsyncSession, key_id: uuid.UUID
+) -> tuple[Principal, Organization]:
+    """Re-read the key under row level security: it must be live and in this organization."""
+    row = (
+        await session.execute(
+            select(ApiKey, Organization)
+            .join(Organization, Organization.id == ApiKey.org_id)
+            .where(ApiKey.id == key_id, live_key())
+        )
+    ).first()
+    if row is None:
+        raise invalid_api_key()
+    key, org = row
+    if org.status != "active":
+        raise forbidden("This organization is suspended", "org_suspended")
+    principal = Principal(
+        user_id=key.id,
+        org_id=key.org_id,
+        role_key="",
+        permissions=frozenset(key.permissions),
+        session_id=key.id,
+        name=key.name,
+        email="",
+        kind="api_key",
+    )
+    return principal, org
+
+
+async def authenticate(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> AsyncIterator[Ctx]:
-    """Authenticate, open the tenant transaction, load the principal, hand over a ``Ctx``.
+    """Authenticate a user (JWT) or an API key (``atk_...``), open the tenant transaction, hand
+    over a ``Ctx``.
 
-    Declared with ``scope="function"`` by ``current_ctx``: the transaction commits (or rolls
-    back) before the response is sent, so a failed commit is a 500, never a lost write.
-    Permissions are read from the database on every request; nothing is cached.
+    Routes never depend on this directly: ``CurrentCtx`` (users only) and
+    ``rbac.deps.require_permission(..., api_key=True)`` (users and keys) wrap it. The transaction
+    commits (or rolls back) before the response is sent, so a failed commit is a 500, never a
+    lost write. Permissions are read from the database on every request; nothing is cached.
     """
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise unauthorized()
     settings: Settings = request.app.state.settings
     database: Database = request.app.state.db
-    claims = decode_access_token(settings, credentials.credentials)
+    token = credentials.credentials
+    is_key = token.startswith(API_KEY_PREFIX)
+    if is_key:
+        key_id, org_id = await resolve_api_key(database, token)
+    else:
+        claims = decode_access_token(settings, token)
+        org_id = claims.org_id
 
-    async with database.tenant_session(claims.org_id) as session:
-        row = (
-            await session.execute(
-                select(User, Role.permissions, Organization)
-                .join(Role, (Role.org_id == User.org_id) & (Role.key == User.role_key))
-                .join(Organization, Organization.id == User.org_id)
-                .where(User.id == claims.user_id)
-            )
-        ).first()
-        if row is None:
-            raise unauthorized("Invalid or expired token", "invalid_token")
-        user, permissions, org = row
-        if user.status != "active":
-            raise unauthorized("Account is not active", "account_inactive")
-        if org.status != "active":
-            raise forbidden("This organization is suspended", "org_suspended")
-        live = (
-            await session.execute(
-                select(AuthSession.id).where(
-                    AuthSession.family_id == claims.session_id,
-                    AuthSession.user_id == user.id,
-                    AuthSession.replaced_by.is_(None),
-                    AuthSession.revoked_at.is_(None),
-                    AuthSession.expires_at > func.now(),
-                )
-            )
-        ).first()
-        if live is None:
-            raise unauthorized("Session ended", "session_revoked")
-
+    async with database.tenant_session(org_id) as session:
+        if is_key:
+            principal, org = await _key_principal(session, key_id)
+        else:
+            principal, org = await _user_principal(session, claims)
         ctx = Ctx(
             db=session,
-            principal=Principal(
-                user_id=user.id,
-                org_id=user.org_id,
-                role_key=user.role_key,
-                permissions=frozenset(permissions),
-                session_id=claims.session_id,
-                name=user.name,
-                email=user.email,
-            ),
+            principal=principal,
             org=org,
             settings=settings,
             hasher=request.app.state.hasher,
@@ -164,6 +219,18 @@ async def get_ctx(
         yield ctx
     # The transaction has committed here. Only now do queued emails go out.
     await ctx.outbox.flush(request.app.state.email)
+
+
+AnyCtx = Annotated[Ctx, Depends(authenticate, scope="function")]
+"""Users *and* API keys. Only for ``rbac.deps``; a route that takes it accepts keys."""
+
+
+async def get_ctx(ctx: AnyCtx) -> Ctx:
+    """The default for every route: API keys are refused, so a new route is user-only unless it
+    opts in explicitly (``require_permission(..., api_key=True)``)."""
+    if ctx.principal.kind != "user":
+        raise forbidden("This endpoint is only available to signed-in users", "user_required")
+    return ctx
 
 
 CurrentCtx = Annotated[Ctx, Depends(get_ctx, scope="function")]

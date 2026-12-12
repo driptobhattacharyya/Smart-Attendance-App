@@ -340,8 +340,13 @@ async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
     revoked = await revoke_user_sessions(ctx.db, user.id)
     # Biometric data of someone who left is deleted; an open session is closed.
     face_deleted = await delete_enrollment(ctx.db, user.id)
+    # The event's actor column means "this person"; under an API key the audit row names the key.
     await end_open_session(
-        ctx.db, ctx.org_id, user.id, reason="account_disabled", actor_user_id=ctx.user_id
+        ctx.db,
+        ctx.org_id,
+        user.id,
+        reason="account_disabled",
+        actor_user_id=ctx.user_id if ctx.principal.kind == "user" else None,
     )
     # Outstanding invite / reset links die with the account.
     await ctx.db.execute(

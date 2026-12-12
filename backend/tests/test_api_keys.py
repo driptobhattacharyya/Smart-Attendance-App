@@ -1,0 +1,438 @@
+"""API keys (docs/integration-v1.md section 2): management, authentication, tenant isolation, the
+closed permission set, and the default-deny rule that keeps keys off user-only routes."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.routing import APIRoute, iter_route_contexts
+
+from app.auth.deps import authenticate, get_ctx
+from app.rbac.permissions import API_KEY_PERMISSIONS
+
+from .attendance.helpers import check_in, make_office, ready
+
+API = "/api/v1"
+
+# Every route an API key may call. Adding one is a security decision: audit the code path for
+# ``ctx.user_id`` / "the caller's own record" first (see rbac.deps), then list it here.
+KEY_ROUTES = {
+    ("GET", "/api/v1/org"),
+    ("GET", "/api/v1/people"),
+    ("POST", "/api/v1/people"),
+    ("PATCH", "/api/v1/people/{user_id}"),
+    ("POST", "/api/v1/people/{user_id}/disable"),
+    ("POST", "/api/v1/people/{user_id}/enable"),
+    ("POST", "/api/v1/departments"),
+    ("PATCH", "/api/v1/departments/{department_id}"),
+    ("DELETE", "/api/v1/departments/{department_id}"),
+    ("GET", "/api/v1/reports/presence"),
+    ("GET", "/api/v1/reports/dashboard"),
+    ("GET", "/api/v1/reports/timesheet"),
+    ("GET", "/api/v1/reports/export.csv"),
+}
+
+# Routes with no request context at all (public, refresh-token, device-token or job-secret auth).
+# A new one must be added here on purpose, so nobody grows a second way to authenticate unseen.
+NO_CTX_ROUTES = {
+    ("GET", "/api/v1/health"),
+    ("POST", "/api/v1/auth/login"),
+    ("POST", "/api/v1/auth/refresh"),
+    ("POST", "/api/v1/auth/logout"),
+    ("POST", "/api/v1/auth/password/forgot"),
+    ("POST", "/api/v1/auth/password/reset"),
+    ("POST", "/api/v1/auth/invite/accept"),
+    ("POST", "/api/v1/orgs/signup"),
+    ("POST", "/api/v1/desk/pair"),
+    ("POST", "/api/v1/desk/heartbeat"),
+    ("POST", "/api/v1/internal/jobs/close-stale-sessions"),
+    ("POST", "/api/v1/internal/jobs/retention"),
+    ("POST", "/api/v1/internal/jobs/recompute"),
+}
+
+
+async def make_key(org, client, permissions=API_KEY_PERMISSIONS, **extra) -> dict:
+    r = await client.post(
+        f"{API}/integrations/api-keys",
+        json={"name": "HRMS", "permissions": list(permissions), **extra},
+        headers=org.owner_headers,
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def auth(key_or_token) -> dict[str, str]:
+    token = key_or_token if isinstance(key_or_token, str) else key_or_token["token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def error_code(r) -> str:
+    return r.json()["error"]["code"]
+
+
+# ------------------------------------------------------------------------------ management
+
+
+async def test_create_list_revoke_and_token_shown_once(org, client, owner_conn):
+    key = await make_key(org, client, ["reports.export", "people.manage", "people.manage"])
+    token = key["token"]
+    assert re.fullmatch(r"atk_[A-Za-z0-9_-]{43}", token)
+    assert key["prefix"] == token[:12]
+    assert key["permissions"] == ["people.manage", "reports.export"]  # deduplicated, sorted
+    assert key["created_by"] == org.users["owner"]["id"]
+    assert key["last_used_at"] is None and key["revoked_at"] is None
+
+    listed = await client.get(f"{API}/integrations/api-keys", headers=org.owner_headers)
+    assert listed.status_code == 200
+    assert [k["id"] for k in listed.json()["items"]] == [key["id"]]
+    assert "token" not in listed.json()["items"][0]
+    assert token not in listed.text and token[12:] not in listed.text
+
+    # Only the hash is stored.
+    row = await owner_conn.fetchrow("SELECT * FROM api_keys WHERE id = $1::uuid", key["id"])
+    assert row["token_hash"] == hashlib.sha256(token.encode()).hexdigest()
+    assert token[12:] not in str(dict(row))
+
+    assert (await client.get(f"{API}/people", headers=auth(key))).status_code == 200
+
+    r = await client.delete(f"{API}/integrations/api-keys/{key['id']}", headers=org.owner_headers)
+    assert r.status_code == 204
+    r = await client.get(f"{API}/people", headers=auth(key))
+    assert r.status_code == 401 and error_code(r) == "invalid_api_key"
+    listed = (await client.get(f"{API}/integrations/api-keys", headers=org.owner_headers)).json()
+    assert listed["items"][0]["revoked_at"] is not None  # the row is kept
+    r = await client.delete(f"{API}/integrations/api-keys/{key['id']}", headers=org.owner_headers)
+    assert r.status_code == 204  # revoking twice is harmless
+    r = await client.delete(
+        f"{API}/integrations/api-keys/{uuid.uuid4()}", headers=org.owner_headers
+    )
+    assert r.status_code == 404
+
+    actions = await owner_conn.fetch(
+        "SELECT action, actor_kind, actor_user_id FROM audit_log "
+        "WHERE target_type = 'api_key' ORDER BY at"
+    )
+    assert [a["action"] for a in actions] == ["api_key.create", "api_key.revoke"]
+    assert {(a["actor_kind"], str(a["actor_user_id"])) for a in actions} == {
+        ("user", org.users["owner"]["id"])
+    }
+
+
+async def test_creation_rejects_anything_outside_the_closed_permission_set(
+    team_org, client, owner_conn
+):
+    h = team_org.owner_headers
+    url = f"{API}/integrations/api-keys"
+    for bad in (
+        ["org.manage"],
+        ["attendance.self"],
+        ["attendance.view.team"],
+        ["people.view.team"],
+        ["audit.view"],
+        ["people.manage", "requests.approve.org"],
+        ["nonsense"],
+        [],
+    ):
+        r = await client.post(url, json={"name": "K", "permissions": bad}, headers=h)
+        assert r.status_code == 422 and error_code(r) == "validation_error", bad
+    for body in (
+        {"name": "  ", "permissions": ["people.manage"]},
+        {"name": "K", "permissions": ["people.manage"], "expires_at": "2030-01-01T00:00:00"},
+    ):
+        r = await client.post(url, json=body, headers=h)
+        assert r.status_code == 422, body  # blank name; naive datetime
+    past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    r = await client.post(
+        url, json={"name": "K", "permissions": ["people.manage"], "expires_at": past}, headers=h
+    )
+    assert r.status_code == 400 and error_code(r) == "invalid_expiry"
+    assert await owner_conn.fetchval("SELECT count(*) FROM api_keys") == 0
+
+    # The database refuses it too, whatever the application does.
+    with pytest.raises(Exception, match="api_keys_permissions_check"):
+        await owner_conn.execute(
+            "INSERT INTO api_keys (org_id, name, prefix, token_hash, permissions, created_by) "
+            "VALUES ($1::uuid, 'x', 'atk_x', 'h', ARRAY['org.manage'], $2::uuid)",
+            team_org.id,
+            team_org.users["owner"]["id"],
+        )
+
+    # Only org.manage holders manage keys; nobody grants what they do not hold.
+    r = await client.post(
+        url, json={"name": "K", "permissions": ["people.manage"]}, headers=team_org.headers["admin"]
+    )
+    assert r.status_code == 403 and error_code(r) == "forbidden"
+    assert (await client.get(url, headers=team_org.headers["admin"])).status_code == 403
+    await owner_conn.execute(
+        "UPDATE roles SET permissions = array_remove(permissions, 'people.manage') "
+        "WHERE key = 'owner'"
+    )
+    r = await client.post(url, json={"name": "K", "permissions": ["people.manage"]}, headers=h)
+    assert r.status_code == 403 and error_code(r) == "forbidden"
+
+
+# --------------------------------------------------------------------------- authentication
+
+
+async def test_revoked_expired_unknown_and_malformed_keys_are_401(org, client, owner_conn):
+    good = await make_key(org, client)
+    expired = await make_key(
+        org, client, expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    )
+    assert (await client.get(f"{API}/people", headers=auth(expired))).status_code == 200
+    await owner_conn.execute(
+        "UPDATE api_keys SET expires_at = now() - interval '1 second' WHERE id = $1::uuid",
+        expired["id"],
+    )
+    revoked = await make_key(org, client)
+    await client.delete(f"{API}/integrations/api-keys/{revoked['id']}", headers=org.owner_headers)
+
+    tampered = good["token"][:-1] + ("A" if good["token"][-1] != "A" else "B")
+    answers = []
+    for token in (
+        expired["token"],
+        revoked["token"],
+        tampered,
+        "atk_" + "A" * 43,
+        "atk_short",
+        "atk_",
+    ):
+        r = await client.get(f"{API}/people", headers=auth(token))
+        assert r.status_code == 401, token
+        answers.append((r.json(), r.headers["www-authenticate"]))
+    # Revoked, expired and unknown cannot be told apart.
+    assert all(a == answers[0] for a in answers)
+    assert answers[0][0]["error"]["code"] == "invalid_api_key"
+
+    r = await client.get(f"{API}/people", headers=auth("xtk_" + good["token"][4:]))
+    assert r.status_code == 401 and error_code(r) == "invalid_token"  # not a key: JWT path
+    assert (await client.get(f"{API}/people", headers=auth(good))).status_code == 200
+
+
+async def test_a_suspended_organization_refuses_its_keys(org, client, owner_conn):
+    key = await make_key(org, client)
+    await owner_conn.execute("UPDATE organizations SET status = 'suspended'")
+    r = await client.get(f"{API}/people", headers=auth(key))
+    assert r.status_code == 403 and error_code(r) == "org_suspended"
+
+
+async def test_a_key_sees_only_its_own_organization(make_org, client):
+    a, b = await make_org("Alpha"), await make_org("Beta")
+    amy = await a.add_user("amy", external_id="HR-1")
+    bob = await b.add_user("bob", external_id="HR-1")
+    key = await make_key(a, client)
+    h = auth(key)
+
+    people = (await client.get(f"{API}/people", headers=h)).json()["items"]
+    assert {p["id"] for p in people} == {a.users["owner"]["id"], amy["id"]}
+    found = (await client.get(f"{API}/people?external_id=HR-1", headers=h)).json()["items"]
+    assert [p["id"] for p in found] == [amy["id"]]
+    assert (await client.get(f"{API}/org", headers=h)).json()["id"] == a.id
+
+    # Org B's rows are invisible, so writes to them are 404 and change nothing.
+    r = await client.patch(f"{API}/people/{bob['id']}", json={"name": "Hacked"}, headers=h)
+    assert r.status_code == 404
+    assert (await client.post(f"{API}/people/{bob['id']}/disable", headers=h)).status_code == 404
+    bob_now = (await client.get(f"{API}/people/{bob['id']}", headers=b.owner_headers)).json()
+    assert bob_now["name"] == "Bob" and bob_now["status"] == "active"
+
+    day = (datetime.now(UTC) - timedelta(days=3)).date().isoformat()
+    sheet = (await client.get(f"{API}/reports/timesheet?start={day}&end={day}", headers=h)).json()
+    assert {row["user_id"] for row in sheet["rows"]} <= {a.users["owner"]["id"], amy["id"]}
+    assert amy["id"] in {row["user_id"] for row in sheet["rows"]}
+    csv = await client.get(f"{API}/reports/export.csv?start={day}&end={day}", headers=h)
+    assert csv.status_code == 200 and "Amy" in csv.text and "Bob" not in csv.text
+    board = (await client.get(f"{API}/reports/presence", headers=h)).json()
+    assert {row["user_id"] for row in board} <= {a.users["owner"]["id"], amy["id"]}
+
+
+async def test_a_key_is_limited_to_its_own_permissions(org, client):
+    reader = auth(await make_key(org, client, ["integrations.read"]))
+    assert (await client.get(f"{API}/org", headers=reader)).status_code == 200
+    for method, path in (("GET", "/people"), ("POST", "/departments")):
+        r = await client.request(method, API + path, json={"name": "D"}, headers=reader)
+        assert r.status_code == 403 and error_code(r) == "forbidden", path
+
+    people = auth(await make_key(org, client, ["people.manage"]))
+    for path in ("/org", "/reports/dashboard"):
+        r = await client.get(API + path, headers=people)
+        assert r.status_code == 403 and error_code(r) == "forbidden", path
+
+    # reports.export alone has no attendance scope to export from.
+    exporter = auth(await make_key(org, client, ["reports.export"]))
+    r = await client.get(
+        f"{API}/reports/export.csv?start=2026-01-01&end=2026-01-02", headers=exporter
+    )
+    assert r.status_code == 403
+
+
+async def test_user_only_routes_refuse_keys(org, client):
+    h = auth(await make_key(org, client))
+    for method, path in (
+        ("GET", "/people/me"),
+        ("GET", f"/people/{org.users['owner']['id']}"),
+        ("GET", "/auth/sessions"),
+        ("GET", "/integrations/api-keys"),
+        ("POST", "/integrations/api-keys"),
+        ("DELETE", f"/integrations/api-keys/{uuid.uuid4()}"),
+        ("PATCH", "/org"),
+    ):
+        r = await client.request(
+            method, API + path, json={"name": "K", "permissions": ["people.manage"]}, headers=h
+        )
+        assert r.status_code == 403 and error_code(r) == "user_required", (method, path)
+
+
+def _key_reachable(dependant, parent=None) -> tuple[bool, bool]:
+    """(uses a request context, reaches it other than through the user-only ``get_ctx``)."""
+    uses = reaches = False
+    for sub in dependant.dependencies:
+        if sub.call is authenticate:
+            uses = True
+            reaches = reaches or parent is not get_ctx
+        u, r = _key_reachable(sub, sub.call)
+        uses, reaches = uses or u, reaches or r
+    return uses, reaches
+
+
+async def test_every_route_not_opted_in_refuses_keys(app, org, client):
+    """Walks the live route table: new routes are covered without editing this test."""
+    ctx_routes, key_routes, no_ctx = set(), set(), set()
+    for route in iter_route_contexts(app.routes):
+        if not isinstance(route.original_route, APIRoute):
+            continue
+        uses, reaches = _key_reachable(route.dependant)
+        for method in route.methods:
+            entry = (method, route.path)
+            (ctx_routes if uses else no_ctx).add(entry)
+            if reaches:
+                key_routes.add(entry)
+    assert key_routes == KEY_ROUTES
+    assert no_ctx == NO_CTX_ROUTES
+    assert len(ctx_routes) > len(KEY_ROUTES)
+
+    h = auth(await make_key(org, client))
+    for method, path in sorted(ctx_routes):
+        url = re.sub(r"\{day\}", "2026-01-05", path)
+        url = re.sub(r"\{[^}]+\}", str(uuid.uuid4()), url)
+        r = await client.request(method, url, headers=h)
+        if (method, path) in KEY_ROUTES:
+            assert r.status_code != 401, (method, path, r.text)
+            assert r.status_code != 403 or error_code(r) != "user_required", (method, path)
+        else:
+            assert r.status_code == 403, (method, path, r.status_code, r.text)
+            assert error_code(r) == "user_required", (method, path)
+
+
+# -------------------------------------------------------------------- what a key writes
+
+
+async def test_changes_made_with_a_key_are_attributed_to_the_key(org, client, owner_conn):
+    key = await make_key(org, client)
+    h = auth(key)
+    await org.add_user("emp")
+    office = await make_office(client, org)
+    await ready(client, org, "emp", office)
+    assert (await check_in(client, org, "emp")).status_code == 201
+
+    created = await client.post(
+        f"{API}/people", json={"name": "New", "email": "new@example.com"}, headers=h
+    )
+    assert created.status_code == 201, created.text
+    emp = org.users["emp"]["id"]
+    assert (await client.patch(f"{API}/people/{emp}", json={"phone": "1"}, headers=h)).is_success
+    assert (await client.post(f"{API}/people/{emp}/disable", headers=h)).is_success
+    assert (await client.post(f"{API}/people/{emp}/enable", headers=h)).is_success
+    dept = await client.post(f"{API}/departments", json={"name": "Ops"}, headers=h)
+    assert dept.status_code == 201
+    await client.get(f"{API}/reports/export.csv?start=2026-01-01&end=2026-01-01", headers=h)
+
+    rows = await owner_conn.fetch(
+        "SELECT action, actor_kind, actor_user_id FROM audit_log "
+        "WHERE actor_kind = 'api_key' ORDER BY at"
+    )
+    assert [r["action"] for r in rows][:5] == [
+        "people.create",
+        "people.update",
+        "people.disable",
+        "people.enable",
+        "department.create",
+    ]
+    assert len(rows) >= 6  # plus the export
+    assert {str(r["actor_user_id"]) for r in rows} == {key["id"]}
+
+    # Disabling checked the person out; the event names no person as the actor.
+    event = await owner_conn.fetchrow(
+        "SELECT source, actor_user_id, payload FROM attendance_events "
+        "WHERE user_id = $1::uuid AND type = 'check_out'",
+        emp,
+    )
+    assert event["source"] == "system" and event["actor_user_id"] is None
+
+
+async def test_last_used_at_is_written_at_most_once_a_minute(org, client, owner_conn):
+    key = await make_key(org, client)
+    used = "SELECT last_used_at FROM api_keys WHERE id = $1::uuid"
+    await client.get(f"{API}/org", headers=auth(key))
+    first = await owner_conn.fetchval(used, key["id"])
+    assert first is not None
+    xmin = await owner_conn.fetchval(
+        "SELECT xmin::text FROM api_keys WHERE id = $1::uuid", key["id"]
+    )
+    for _ in range(3):
+        await client.get(f"{API}/org", headers=auth(key))
+    assert await owner_conn.fetchval(used, key["id"]) == first
+    # No new row version either: a fresh key is not rewritten on every request.
+    assert (
+        await owner_conn.fetchval("SELECT xmin::text FROM api_keys WHERE id = $1::uuid", key["id"])
+        == xmin
+    )
+
+    await owner_conn.execute(
+        "UPDATE api_keys SET last_used_at = now() - interval '61 seconds' WHERE id = $1::uuid",
+        key["id"],
+    )
+    stale = await owner_conn.fetchval(used, key["id"])
+    await client.get(f"{API}/org", headers=auth(key))
+    assert await owner_conn.fetchval(used, key["id"]) > stale
+
+    # A failed request still counts as use; the touch is not part of its transaction.
+    await owner_conn.execute(
+        "UPDATE api_keys SET last_used_at = now() - interval '61 seconds' WHERE id = $1::uuid",
+        key["id"],
+    )
+    stale = await owner_conn.fetchval(used, key["id"])
+    r = await client.patch(f"{API}/people/{uuid.uuid4()}", json={"name": "X"}, headers=auth(key))
+    assert r.status_code == 404
+    assert await owner_conn.fetchval(used, key["id"]) > stale
+
+
+# ------------------------------------------------------------------------------ migration
+
+
+async def test_migration_gives_existing_owner_roles_integrations_read(
+    team_org, cluster, owner_conn
+):
+    from alembic.config import Config
+
+    from alembic import command
+
+    from .conftest import BACKEND
+
+    cfg = Config(str(BACKEND / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND / "alembic"))
+    cfg.attributes["url"] = cluster.owner_url
+    holders = (
+        "SELECT key FROM roles WHERE org_id = $1::uuid "
+        "AND 'integrations.read' = ANY (permissions) ORDER BY key"
+    )
+    assert [r["key"] for r in await owner_conn.fetch(holders, team_org.id)] == ["owner"]
+    await asyncio.to_thread(command.downgrade, cfg, "0004")
+    assert await owner_conn.fetch(holders, team_org.id) == []
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    assert [r["key"] for r in await owner_conn.fetch(holders, team_org.id)] == ["owner"]

@@ -8,8 +8,8 @@ from ...auth.deps import Ctx, client_ip
 from ...core.config import Settings
 from ...core.db import Database, get_database, get_settings_dep
 from ...people.schemas import UserOut
-from ...rbac.deps import require_permission
-from ...rbac.permissions import ORG_MANAGE, POLICIES_MANAGE
+from ...rbac.deps import require_any_permission, require_permission
+from ...rbac.permissions import INTEGRATIONS_READ, ORG_MANAGE, POLICIES_MANAGE
 from ...tenancy import service
 from ...tenancy.schemas import AttendanceLockIn, OrgOut, OrgUpdate, SignupIn, SignupOut
 from ...tenancy.signup import signup_org
@@ -40,7 +40,11 @@ async def signup(
 
 
 @router.get("/org", response_model=OrgOut)
-async def get_org(ctx: Annotated[Ctx, Depends(require_permission(ORG_MANAGE))]):
+async def get_org(
+    ctx: Annotated[
+        Ctx, Depends(require_any_permission(ORG_MANAGE, INTEGRATIONS_READ, api_key=True))
+    ],
+):
     return await service.get_org(ctx.db)
 
 

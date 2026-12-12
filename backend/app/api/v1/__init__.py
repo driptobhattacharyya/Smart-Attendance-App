@@ -7,6 +7,7 @@ from . import (
     desk,
     face,
     health,
+    integrations,
     internal,
     orgs,
     people,
@@ -28,6 +29,7 @@ for module in (
     face,
     requests,
     reports,
+    integrations,
     internal,
 ):
     api_router.include_router(module.router)

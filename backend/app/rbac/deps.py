@@ -1,16 +1,20 @@
-"""Route guards: ``Depends(require_permission("people.manage"))`` returns the ``Ctx``."""
+"""Route guards: ``Depends(require_permission("people.manage"))`` returns the ``Ctx``.
+
+Every guard is for signed-in users only unless it is built with ``api_key=True``: that is the one
+way a route opts in to API keys (tests/test_api_keys.py pins the list of such routes).
+"""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from ..auth.deps import Ctx, CurrentCtx
+from ..auth.deps import AnyCtx, Ctx, CurrentCtx
 from ..core.errors import forbidden
 from .permissions import ALL_PERMISSIONS
 
 
-def require_permission(*permissions: str) -> Callable[..., Awaitable[Ctx]]:
-    """Caller must hold *all* of ``permissions``."""
+def require_permission(*permissions: str, api_key: bool = False) -> Callable[..., Awaitable[Ctx]]:
+    """Caller must hold *all* of ``permissions``. ``api_key=True`` also admits API keys."""
     unknown = set(permissions) - set(ALL_PERMISSIONS)
     if unknown:
         raise ValueError(f"unknown permission(s): {sorted(unknown)}")
@@ -20,11 +24,16 @@ def require_permission(*permissions: str) -> Callable[..., Awaitable[Ctx]]:
             ctx.require(permission)
         return ctx
 
-    return dependency
+    async def key_dependency(ctx: AnyCtx) -> Ctx:
+        return await dependency(ctx)
+
+    return key_dependency if api_key else dependency
 
 
-def require_any_permission(*permissions: str) -> Callable[..., Awaitable[Ctx]]:
-    """Caller must hold at least one of ``permissions``."""
+def require_any_permission(
+    *permissions: str, api_key: bool = False
+) -> Callable[..., Awaitable[Ctx]]:
+    """Caller must hold at least one of ``permissions``. ``api_key=True`` also admits API keys."""
     unknown = set(permissions) - set(ALL_PERMISSIONS)
     if unknown:
         raise ValueError(f"unknown permission(s): {sorted(unknown)}")
@@ -34,7 +43,10 @@ def require_any_permission(*permissions: str) -> Callable[..., Awaitable[Ctx]]:
             raise forbidden("You do not have permission to do this", "forbidden")
         return ctx
 
-    return dependency
+    async def key_dependency(ctx: AnyCtx) -> Ctx:
+        return await dependency(ctx)
+
+    return key_dependency if api_key else dependency
 
 
 def require_module(name: str) -> Callable[..., Awaitable[Ctx]]:
