@@ -1,0 +1,181 @@
+# Integration API v1: coupling Attendify to an HRMS
+
+Status: design, being built on branch `admin-backend-reconcile`. This file is the specification the
+implementation tasks work from; where it and the code disagree after the work lands, fix this file.
+
+## Goal
+
+Attendify is the system of record for *attendance* (who was present, when, and how that was
+verified). The customer's HRMS or payroll system stays the system of record for *people*, leave
+balances and pay. The two are loosely coupled: the HRMS never needs Attendify's internals, and
+Attendify works without any HRMS attached.
+
+An integration needs four things, none of which existed before this work:
+
+1. A way to call the API as a machine, not as a person (API keys).
+2. A stable join key between the two systems' employee records (`external_id`), and a way to push
+   the employee list in bulk.
+3. A way to learn that something happened without polling (webhooks).
+4. A guarantee that numbers already handed to payroll do not change afterwards (period lock).
+
+Out of scope for v1, on purpose: SSO/SCIM, leave types and balances, importing leave from the
+HRMS, per-vendor connectors, OAuth client credentials, rate limiting per key. Leave approved inside
+Attendify keeps working as today.
+
+## Conventions
+
+All endpoints are under `/api/v1`, use the existing error envelope and cursor pagination, are
+tenant-scoped by row-level security, and write an audit entry for every change. Every new tenant
+table goes through `tenant_table_statements` in its migration. One Alembic migration per task
+(`0003`, `0004`, ...), each with a working downgrade.
+
+## 1. External IDs
+
+- `users.external_id text NULL`, unique per organization when set
+  (`UNIQUE (org_id, external_id) WHERE external_id IS NOT NULL`). Max 120 characters, trimmed,
+  never an empty string.
+- Accepted on `POST /people` and `PATCH /people/{id}` (null clears it), returned in `UserOut`,
+  filterable with `GET /people?external_id=`.
+- A duplicate is a 409 with code `external_id_taken`.
+- The attendance CSV export gains a final column `external_id` (appended, so existing column
+  positions do not move). Timesheet rows gain `external_id` next to `employee_code`.
+
+## 2. API keys
+
+- Table `api_keys`: `id`, `org_id`, `name`, `prefix` (first 12 characters of the token, shown in
+  lists), `token_hash` (SHA-256 hex, unique), `permissions text[]`, `created_by` (user id),
+  `created_at`, `last_used_at`, `expires_at` (nullable), `revoked_at` (nullable).
+- Token format: `atk_` followed by 43 URL-safe random characters. Shown exactly once, in the
+  response that creates it. Only the hash is stored.
+- Sent as `Authorization: Bearer atk_...`. `get_ctx` recognises the prefix, resolves the key to
+  its organization with the system session (the same pattern desk devices use), then opens the
+  normal tenant session. A revoked, expired or unknown key is a 401 `invalid_api_key`; a suspended
+  organization is the same 403 as for users.
+- The request context for a key has `principal.kind == "api_key"`, `principal.user_id` set to the
+  key's id, and the key's own permission list. Audit rows written under a key carry
+  `actor_kind = 'api_key'` (the check constraint on `audit_log.actor_kind` is widened) and the key
+  id in `actor_user_id`.
+- A key may hold only these permissions: `people.manage`, `attendance.view.org`,
+  `reports.export`, and the new `integrations.read`. Anything else is rejected when the key is
+  created, so a key can never hold `org.manage`, `attendance.self` or a team-scoped permission.
+- Endpoints that record the caller as a person (approving requests, corrections, anything under
+  `/auth`, `/people/me`, `/attendance` self-service, key and webhook management) reject key
+  principals with 403 `user_required`. The rule is enforced centrally (a dependency), and a test
+  walks the route table to prove no user-only route accepts a key.
+- `last_used_at` is updated at most once a minute per key.
+- Management, user principals with `org.manage` only:
+  `GET /integrations/api-keys`, `POST /integrations/api-keys` (`name`, `permissions`,
+  `expires_at?`), `DELETE /integrations/api-keys/{id}` (revokes; rows are kept).
+
+## 3. Bulk people sync
+
+`PUT /people/bulk`, permission `people.manage`, usable with an API key.
+
+```json
+{
+  "send_invites": true,
+  "people": [
+    {
+      "external_id": "HR-1042",
+      "name": "Asha Rao",
+      "email": "asha@example.com",
+      "employee_code": "E0005",
+      "phone": null,
+      "department": "Engineering",
+      "office": "Bengaluru HQ",
+      "manager_external_id": "HR-1001",
+      "role_key": "employee",
+      "active": true
+    }
+  ]
+}
+```
+
+- At most 500 people per call. `external_id`, `name` and `email` are required per person; the rest
+  are optional, and an omitted optional field leaves the stored value unchanged on update.
+- Matching: by `external_id`; if none matches, by e-mail within the organization, which also
+  stamps the `external_id` on that existing user (this is how a customer links people they created
+  by hand before integrating).
+- `department` and `office` are names, matched case-insensitively. An unknown department is
+  created. An unknown office is a row error (offices need coordinates, so they cannot be invented).
+- Managers are resolved in a second pass so order inside the batch does not matter. An unknown
+  `manager_external_id` is a row error.
+- `active: false` disables the user through the existing disable path (sessions revoked);
+  `active: true` re-enables a disabled user. The last owner cannot be disabled or demoted, as today.
+- `role_key` may not be `owner` through this endpoint.
+- New users are created in the `invited` state through the existing create path; invites are sent
+  only when `send_invites` is true. The employee limit of the plan applies.
+- Each person is applied in its own savepoint. The response is 200 with one result per input row,
+  in input order: `{"external_id", "status": "created" | "updated" | "unchanged" | "error",
+  "user_id", "error": {"code", "message"} | null}`. Calling it twice with the same body changes
+  nothing the second time.
+
+## 4. Payroll period lock
+
+- `organizations.attendance_locked_through date NULL`. Every attendance day on or before this date
+  is frozen.
+- `PUT /orgs/current/attendance-lock` with `{"locked_through": "2026-11-30" | null}`, permission
+  `policies.manage`, user principals only. The date may not be in the future (in the
+  organization's latest office timezone; UTC when it has no office). Moving the lock backwards or
+  clearing it is allowed and audited as `attendance.lock_moved` with before and after.
+- Returned by `GET /orgs/current` and readable by keys with `integrations.read`.
+- While a day is locked: manual corrections, voids, and the approval of a correction, leave or WFH
+  request touching that day are refused with 409 `period_locked` (the response names the lock
+  date). Creating a request for a locked day is refused the same way. Nothing else is blocked:
+  check-in, check-out and heartbeats only ever touch today.
+- The recompute job skips locked days, so a policy change made later cannot rewrite them.
+- The CSV export and timesheet are unchanged; a consumer that wants only final numbers reads up to
+  `attendance_locked_through`.
+
+## 5. Webhooks
+
+- Tables: `webhook_endpoints` (`id`, `org_id`, `url`, `secret_enc` encrypted with the data key,
+  `events text[]`, `active`, `created_by`, `created_at`, `disabled_reason`) and
+  `webhook_deliveries` (`id`, `org_id`, `endpoint_id`, `event_id`, `event_type`, `payload jsonb`,
+  `status` pending | delivered | failed, `attempts`, `next_attempt_at`, `last_status`,
+  `last_error`, `created_at`, `delivered_at`).
+- Events are written to `webhook_deliveries` inside the same transaction as the change that
+  caused them (an outbox), one row per subscribed active endpoint. If the change rolls back, so
+  does the event.
+- Event types in v1: `person.created`, `person.updated`, `person.disabled`,
+  `attendance.checked_in`, `attendance.checked_out` (including automatic check-out),
+  `attendance.day_corrected` (a correction, void or approved request changed a day),
+  `request.decided`, `attendance.period_locked`.
+- Payload envelope: `{"id": "<event uuid>", "type": "...", "created_at": "...",
+  "org_id": "...", "data": {...}}`. `data` always identifies people by `user_id`,
+  `employee_code` and `external_id`. No coordinates, face data or device details are sent.
+- Delivery: `POST /internal/jobs/deliver-webhooks` (job secret), meant to run every minute. It
+  claims due rows with `FOR UPDATE SKIP LOCKED`, posts with a 10 second timeout and no redirects,
+  and treats any 2xx as delivered. Otherwise it retries with backoff (1m, 5m, 30m, 2h, 6h, 12h,
+  24h) and marks the row failed after the last attempt. An endpoint with 50 consecutive failed
+  deliveries is deactivated with a reason.
+- Signature: header `X-Attendify-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">`
+  using the endpoint's secret, plus `X-Attendify-Event` and `X-Attendify-Delivery` (the delivery
+  id, stable across retries, for the receiver's deduplication).
+- URL rules: `https` only when `ENVIRONMENT=production`; the host must not resolve to a loopback,
+  private, link-local or metadata address (checked when the endpoint is saved and again at each
+  delivery). `http` to any host is allowed outside production so local testing works.
+- Management, user principals with `org.manage`: `GET/POST /integrations/webhooks`,
+  `PATCH/DELETE /integrations/webhooks/{id}`, `POST /integrations/webhooks/{id}/test` (queues a
+  `ping` event), `GET /integrations/webhooks/{id}/deliveries` (recent attempts, paged). The secret
+  is generated by the server and shown once on creation.
+- Delivered rows older than 30 days are removed by the existing retention job.
+
+## 6. Admin console
+
+A new **Integrations** page (visible with `org.manage`): API keys (create with a permission
+picker, copy-once token, revoke), webhooks (create, pause, test, recent deliveries with status),
+and the payroll lock date. The People page shows and edits `external_id`.
+
+## Build order
+
+Each task is one implementer, one or more commits, then an independent review before the next
+task starts.
+
+1. External IDs (migration 0003, people API, CSV column).
+2. API keys (migration 0004, `get_ctx`, user-only guard, management endpoints).
+3. Bulk people sync.
+4. Payroll period lock (migration 0005).
+5. Webhooks (migration 0006, outbox, delivery job, schedule in `infra/aws/template.yaml`).
+6. Admin Integrations page and regenerated API types.
+7. Refresh `README.md`, `docs/api-v1.md` and `docs/deploy.md` (they still describe MongoDB).
