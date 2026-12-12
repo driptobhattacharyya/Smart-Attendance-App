@@ -217,6 +217,7 @@ def test_settings_validation_and_production_guards():
         environment="production",
         jwt_secret="x" * 40,
         data_key=base64.b64encode(os.urandom(32)).decode(),
+        email_backend="smtp",
     )
     ok.assert_production_ready()
 
