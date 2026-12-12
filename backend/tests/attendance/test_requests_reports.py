@@ -570,6 +570,22 @@ async def test_csv_export_is_formula_safe_and_local_time(world, client, owner_co
     assert "Direct" not in lead.text
 
 
+async def test_csv_export_lists_absent_days_but_not_days_still_to_come(world, client):
+    past = TODAY - timedelta(days=3)
+    while past.weekday() >= 5:
+        past -= timedelta(days=1)
+    future = TODAY + timedelta(days=2)
+    r = await client.get(
+        f"{API}/reports/export.csv?start={past}&end={future}", headers=world.headers["boss"]
+    )
+    assert r.status_code == 200
+    rows = [line.split(",") for line in r.text.strip().splitlines()[1:]]
+    name = world.users["emp1"]["name"]
+    mine = {row[3]: row for row in rows if row[1] == name}
+    assert mine[past.isoformat()][4] == "absent" and mine[past.isoformat()][7] == "0"
+    assert future.isoformat() not in mine
+
+
 async def test_policy_is_seeded_at_signup_and_versioned(world, client, owner_conn):
     assert await owner_conn.fetchval("SELECT count(*) FROM attendance_policies") == 1
     h = world.headers["emp1"]

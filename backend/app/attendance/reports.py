@@ -714,24 +714,39 @@ async def export_csv(
 ) -> str:
     ctx.require(REPORTS_EXPORT)
     check_range(start, end)
-    stmt = (
-        select(AttendanceDay, User, Office)
-        .join(User, User.id == AttendanceDay.user_id)
-        .outerjoin(Office, Office.id == User.office_id)
-        .where(AttendanceDay.day.between(start, end))
-    )
-    scope = scope_filter(ctx)
-    if scope is not None:
-        stmt = stmt.where(User.id.in_(scope))
+    stmt = scoped_users(ctx, active_only=False)
     if office_id:
         stmt = stmt.where(User.office_id == office_id)
     if department_id:
         stmt = stmt.where(User.department_id == department_id)
-    stmt = stmt.order_by(func.lower(User.name), User.id, AttendanceDay.day).limit(
-        MAX_EXPORT_ROWS + 1
-    )
-    result = (await ctx.db.execute(stmt)).all()
-    if len(result) > MAX_EXPORT_ROWS:
+    users = list((await ctx.db.execute(stmt.order_by(func.lower(User.name), User.id))).scalars())
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    if len(users) * len(days) > MAX_EXPORT_ROWS:  # upper bound: stops before any computing
+        raise AppError(413, "export_too_large", "Narrow the date range or filters")
+    offices = await _offices(ctx)
+    now = utcnow()
+    stored: dict[tuple[uuid.UUID, date], AttendanceDay] = {}
+    if users:
+        for d in (
+            await ctx.db.execute(
+                select(AttendanceDay).where(
+                    AttendanceDay.user_id.in_([u.id for u in users]),
+                    AttendanceDay.day.between(start, end),
+                )
+            )
+        ).scalars():
+            stored[(d.user_id, d.day)] = d
+    # Days with no stored row still count when they are over (as in timesheet): absent, leave...
+    missing = []
+    for u in users:
+        if u.status != "active":
+            continue
+        office = offices.get(u.office_id) if u.office_id else None
+        today = local_date(now, _tz(office))
+        missing.extend((u, office, d) for d in days if (u.id, d) not in stored and d < today)
+    filled = await compute_many(ctx.db, missing, now)
+    total = len(stored) + len(filled)
+    if total > MAX_EXPORT_ROWS:
         raise AppError(413, "export_too_large", "Narrow the date range or filters")
     out = io.StringIO()
     writer = csv.writer(out)
@@ -740,25 +755,37 @@ async def export_csv(
     def hhmm(instant: datetime | None, tz: ZoneInfo) -> str:
         return instant.astimezone(tz).strftime("%H:%M") if instant else ""
 
-    for d, u, office in result:
+    for u in users:
+        office = offices.get(u.office_id) if u.office_id else None
         tz = ZoneInfo(_tz(office))
-        writer.writerow(
-            [
-                csv_text(u.employee_code),
-                csv_text(u.name),
-                csv_text(office.name if office else ""),
-                d.day.isoformat(),
-                d.status,
-                hhmm(d.first_in, tz),
-                hhmm(d.last_out, tz),
-                d.worked_minutes,
-                d.away_minutes,
-                d.late_minutes,
-                d.early_leave_minutes,
-                d.overtime_minutes,
-                csv_text(" ".join(d.flags)),
-            ]
-        )
+        for day in days:
+            d = stored.get((u.id, day))
+            if d is not None:
+                times = [hhmm(d.first_in, tz), hhmm(d.last_out, tz)]
+                numbers = [
+                    d.worked_minutes,
+                    d.away_minutes,
+                    d.late_minutes,
+                    d.early_leave_minutes,
+                    d.overtime_minutes,
+                ]
+            elif (u.id, day) in filled:
+                d = filled[(u.id, day)]
+                times, numbers = ["", ""], [0, 0, 0, 0, 0]
+            else:
+                continue
+            writer.writerow(
+                [
+                    csv_text(u.employee_code),
+                    csv_text(u.name),
+                    csv_text(office.name if office else ""),
+                    day.isoformat(),
+                    d.status,
+                    *times,
+                    *numbers,
+                    csv_text(" ".join(d.flags)),
+                ]
+            )
     await ctx.audit(
         "report.export",
         "attendance",
@@ -766,7 +793,7 @@ async def export_csv(
         after={
             "start": start,
             "end": end,
-            "rows": len(result),
+            "rows": total,
             "office_id": office_id,
             "department_id": department_id,
         },
