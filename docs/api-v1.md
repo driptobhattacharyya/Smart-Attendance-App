@@ -1,7 +1,7 @@
 # Attendify API v1
 
 Base path `/api/v1`. JSON in and out, timestamps ISO-8601 UTC, ids are UUIDs. OpenAPI is served at
-`/openapi.json` and is the machine-readable contract. Attendance, face, requests, reports and jobs are described below.
+`/openapi.json` and is the machine-readable contract. The planned integration API (API keys, external ids, bulk sync, period lock, webhooks) is described in [`integration-v1.md`](integration-v1.md) and is not built yet.
 
 ## Conventions
 
@@ -188,7 +188,7 @@ is a prunable sample. Check-out of an already-lapsed session returns `200` with 
 ## Face
 
 Multipart endpoints use the repeated field `frames` (JPEG, unmirrored front camera); `verify` adds
-the form field `challenge_token`. Need `attendance.self`, consent and module `face`.
+the form field `challenge_token`. The challenge, status, enroll and verify endpoints need `attendance.self`, consent and module `face`. The two DELETE endpoints need only a signed-in user (the second one a permission, see its row).
 
 | Method | Path | Notes |
 |---|---|---|

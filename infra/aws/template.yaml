@@ -33,6 +33,29 @@ Parameters:
     NoEcho: true
     MinLength: 32
     Description: Shared secret the Cloudflare proxy sends as X-Origin-Auth (same value as ORIGIN_SECRET in Pages)
+  EmailBackend:
+    Type: String
+    Default: smtp
+    AllowedValues: ["smtp", "console"]
+    Description: Must stay smtp. The backend refuses to start in production with console (it would log reset and invite links).
+  EmailFrom:
+    Type: String
+    Description: From address of outgoing mail, e.g. "Attendify <no-reply@example.com>". The SMTP provider must allow it
+  SmtpHost:
+    Type: String
+    Description: SMTP server host name (any provider; for Amazon SES e.g. email-smtp.ap-south-1.amazonaws.com)
+  SmtpPort:
+    Type: String
+    Default: "587"
+    Description: 587 = STARTTLS, 465 = implicit TLS
+  SmtpUsername:
+    Type: String
+    NoEcho: true
+    Description: SMTP username (for Amazon SES, the SMTP credentials user name, not an IAM access key id)
+  SmtpPassword:
+    Type: String
+    NoEcho: true
+    Description: SMTP password
   AllowSignup:
     Type: String
     Default: "true"
@@ -73,6 +96,13 @@ Resources:
           JWT_SECRET: !Ref JwtSecret
           ORIGIN_SECRET: !Ref OriginSecret
           CORS_ORIGINS: !Ref PublicOrigin
+          PUBLIC_APP_URL: !Ref PublicOrigin # base URL of reset and invite links
+          EMAIL_BACKEND: !Ref EmailBackend
+          EMAIL_FROM: !Ref EmailFrom
+          SMTP_HOST: !Ref SmtpHost
+          SMTP_PORT: !Ref SmtpPort
+          SMTP_USERNAME: !Ref SmtpUsername
+          SMTP_PASSWORD: !Ref SmtpPassword
           ALLOW_SIGNUP: !Ref AllowSignup
       FunctionUrlConfig:
         AuthType: NONE # protected by the X-Origin-Auth shared secret inside the app

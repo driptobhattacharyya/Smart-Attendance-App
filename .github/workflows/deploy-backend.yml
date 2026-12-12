@@ -77,6 +77,11 @@ jobs:
           INTERNAL_JOB_SECRET: ${{ secrets.INTERNAL_JOB_SECRET }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           ORIGIN_SECRET: ${{ secrets.ORIGIN_SECRET }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_FROM: ${{ vars.EMAIL_FROM }}
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT }}
         run: |
           sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
             --parameter-overrides \
@@ -85,7 +90,12 @@ jobs:
               "DataKey=${DATA_KEY}" \
               "InternalJobSecret=${INTERNAL_JOB_SECRET}" \
               "JwtSecret=${JWT_SECRET}" \
-              "OriginSecret=${ORIGIN_SECRET}"
+              "OriginSecret=${ORIGIN_SECRET}" \
+              "EmailFrom=${EMAIL_FROM}" \
+              "SmtpHost=${SMTP_HOST}" \
+              "SmtpPort=${SMTP_PORT:-587}" \
+              "SmtpUsername=${SMTP_USERNAME}" \
+              "SmtpPassword=${SMTP_PASSWORD}"
 
       - name: Smoke test
         run: |
