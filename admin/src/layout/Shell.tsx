@@ -68,7 +68,7 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
     { to: "/offices", label: "Offices", icon: <Building2 />, any: [P.placesManage] },
     { to: "/desk-devices", label: "Desk devices", icon: <Monitor />, any: [P.placesManage] },
     { to: "/audit", label: "Audit log", icon: <History />, any: [P.audit] },
-    { to: "/integrations", label: "Integrations", icon: <KeyRound />, any: [P.orgManage] },
+    { to: "/integrations", label: "Integrations", icon: <KeyRound />, any: [P.orgManage, P.policiesManage] },
     { to: "/settings", label: "Settings", icon: <SettingsIcon />, any: [P.orgManage] },
   ];
 

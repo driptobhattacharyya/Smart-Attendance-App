@@ -75,7 +75,7 @@ checks the user out (`check_out`, source `system`).
 | GET | `/people` | `people.manage` (whole org) or `people.view.team` (reporting tree, any depth) | `q, status, department_id, office_id, manager_id, role_key, limit, cursor` | page of `user` sorted by name |
 | POST | `/people` | `people.manage` | `{name, email, employee_code?, phone?, role_key?="employee", manager_id?, department_id?, office_id?}` | `201 user` with `status: "invited"`; an invite e-mail is sent |
 | GET | `/people/me/export` | auth (also after consent withdrawal) | | JSON of everything held about the caller: profile, consents, days, events, presence samples, requests, `face.enrolled` (never embeddings). Audited as `data.export` |
-| PUT | `/people/bulk` | `people.manage` (API key allowed) | `{send_invites?=false, people:[{external_id, name, email, employee_code?, phone?, department?, office?, manager_external_id?, role_key?, active?}]}` (max 500; duplicate `external_id` in one body is `422`) | `200 {results:[{external_id, status: created\|updated\|unchanged\|error, user_id, error:{code,message}\|null}]}` in input order. Matches by `external_id`, then e-mail (stamps the ID; `external_id_conflict` if the person has another). Departments are created by name; unknown `office` / `manager_external_id` / `owner` role are row errors (`unknown_office`, `unknown_manager`, `role_not_allowed`); managers are set in a second pass, so an unknown manager errors the row but the person is still created/updated without it, and loops give `reporting_cycle`. A new person sent `active:false` is not imported (`unchanged`, `user_id` null). Each row uses the single-person paths in its own savepoint, so every guard applies (`role_not_manageable`, `external_id_taken`, `last_owner`, plan limit). `active:false` disables, `true` re-enables. Invites mailed only if `send_invites`; an unchanged row writes no audit and sends no mail |
+| PUT | `/people/bulk` | `people.manage` (API key allowed) | `{send_invites?=false, people:[{external_id, name, email, employee_code?, phone?, department?, office?, manager_external_id?, role_key?, active?}]}` (max 200; duplicate `external_id` in one body is `422`) | `200 {results:[{external_id, status: created\|updated\|unchanged\|error, user_id, error:{code,message}\|null}]}` in input order. Matches by `external_id`, then e-mail (stamps the ID; `external_id_conflict` if the person has another). Departments are created by name; unknown `office` / `manager_external_id` / `owner` role are row errors (`unknown_office`, `unknown_manager`, `role_not_allowed`); managers are set in a second pass, so an unknown manager errors the row but the person is still created/updated without it, and loops give `reporting_cycle`. A new person sent `active:false` is not imported (`unchanged`, `user_id` null). Each row uses the single-person paths in its own savepoint, so every guard applies (`role_not_manageable`, `external_id_taken`, `last_owner`, plan limit). `active:false` disables, `true` re-enables. Invites mailed only if `send_invites`; an unchanged row writes no audit and sends no mail |
 | GET | `/people/{id}` | auth (self, team, or `people.manage`) | | `user` |
 | PATCH | `/people/{id}` | `people.manage` | any of `name, email, employee_code, phone, role_key, manager_id, department_id, office_id` (null clears the last three) | `user`. Reporting loops are rejected; only owners may touch/grant `owner`; the last owner cannot be demoted |
 | POST | `/people/{id}/disable` | `people.manage` | | `user`; revokes all sessions and outstanding links, deletes the face enrolment and checks out an open session |
@@ -238,7 +238,7 @@ people outside the scope are `404`.
 | GET | `/reports/dashboard?date` | `{date, headcount, daily[14], late_today[10], pending_requests, setup:{employees_without_face, employees_without_desk_device, unpaired_desk_apps}}` |
 | GET | `/reports/people/{user_id}/days/{day}` | self or in scope: stored and calculated day, event timeline (with `voided`), samples |
 | GET | `/reports/sessions/{session_id}` | events and samples of one session |
-| GET | `/reports/timesheet?start&end&office_id&department_id&limit&cursor` | `{days[], rows[{user_id, name, cells{date: {status, worked_minutes, first_in, last_out, late_minutes, flags}}, totals}], next_cursor}`, max 93 days |
+| GET | `/reports/timesheet?start&end&office_id&department_id&limit&cursor` | `{start, end, days[], rows[{user_id, name, employee_code, external_id, cells{date: {status, worked_minutes, first_in, last_out, late_minutes, flags}}, totals}], next_cursor}`, max 93 days |
 | GET | `/reports/export.csv?start&end&office_id&department_id` | `reports.export`; office-local `HH:MM`; text cells starting with `= + - @` are prefixed with `'`; audited `report.export`; max 93 days / 100000 rows |
 
 `day.status`: `present|half_day|absent|on_leave|holiday|weekend|incomplete`; flags include `late`,
@@ -258,13 +258,19 @@ people outside the scope are `404`.
 
 Events: `person.created|updated|disabled`, `attendance.checked_in|checked_out|day_corrected`,
 `request.decided`, `attendance.period_locked`. A bad URL is `400 invalid_webhook_url`. Audit
-actions: `webhook.create|update|delete|test`, and `webhook.deactivated` (system) after 50
-consecutive failed attempts.
+actions: `webhook.create|update|delete|test`, and `webhook.deactivated` (system). An endpoint is
+deactivated only after at least 50 consecutive failed attempts whose streak began at least 24 hours
+earlier (a short outage never switches it off); any success resets the count and the streak. On
+deactivation the organization's owners get one plain-text e-mail naming the URL and where to turn
+it back on.
 
 Each delivery is `POST <url>` with a JSON body `{"id", "type", "created_at", "org_id", "data"}`
 and the headers `X-Attendify-Event`, `X-Attendify-Delivery` (stable across retries: deduplicate on
 it) and `X-Attendify-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">`, keyed with the
-secret string as UTF-8 bytes. Any 2xx counts as delivered; redirects are not followed.
+secret string as UTF-8 bytes. Any 2xx counts as delivered; redirects are not followed. Delivery
+order is not guaranteed (retries and parallel posts reorder events), and a delivery may arrive more
+than once: receivers must deduplicate on `X-Attendify-Delivery` and order by the envelope's
+`created_at` where it matters.
 
 Verifying a signature (Python):
 

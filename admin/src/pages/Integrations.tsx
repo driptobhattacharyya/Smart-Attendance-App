@@ -40,8 +40,12 @@ export function Integrations() {
     <>
       <PageHeader title="Integrations" description="Connect your HR or payroll system, and keep payroll numbers final." />
       <div className="space-y-6">
-        <ApiKeys />
-        <Webhooks />
+        {can(P.orgManage) && (
+          <>
+            <ApiKeys />
+            <Webhooks />
+          </>
+        )}
         <PayrollLock canEdit={can(P.policiesManage)} />
       </div>
     </>

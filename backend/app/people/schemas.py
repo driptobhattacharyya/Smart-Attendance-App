@@ -126,7 +126,7 @@ class BulkPerson(BaseModel):
 
 class BulkPeopleIn(BaseModel):
     send_invites: bool = False
-    people: list[BulkPerson] = Field(max_length=500)
+    people: list[BulkPerson] = Field(max_length=200)
 
     @model_validator(mode="after")
     def _unique_external_ids(self) -> BulkPeopleIn:

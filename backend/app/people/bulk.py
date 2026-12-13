@@ -12,8 +12,10 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
+from ..attendance.store import lock_period
 from ..auth.deps import Ctx
 from ..core.errors import AppError, bad_request, conflict
+from ..integrations import webhooks
 from ..places.models import Office
 from . import service
 from .models import Department, User
@@ -127,6 +129,14 @@ def _error(exc: AppError | ValidationError) -> BulkError:
 
 
 async def sync_people(ctx: Ctx, body: BulkPeopleIn) -> list[BulkResult]:
+    # Before any row lock: a disabled person takes this lock shared anyway, and the payroll lock
+    # move takes it exclusively and then the organization row, so both must take it first.
+    await lock_period(ctx.db, ctx.org_id)
+    with webhooks.cached_subscribers(ctx.db):
+        return await _sync(ctx, body)
+
+
+async def _sync(ctx: Ctx, body: BulkPeopleIn) -> list[BulkResult]:
     rows = body.people
     results: list[BulkResult] = []
     for row in rows:

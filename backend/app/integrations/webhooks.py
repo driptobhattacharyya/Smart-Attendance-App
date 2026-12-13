@@ -15,7 +15,8 @@ import json
 import socket
 import ssl
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -94,8 +95,25 @@ async def queue(
         await db.execute(insert(WebhookDelivery), rows)
 
 
+_SUBSCRIBERS = "webhook_subscribers"
+
+
+@contextmanager
+def cached_subscribers(db: AsyncSession) -> Iterator[None]:
+    """Inside the block ``subscribed`` asks the database once per (org, event type), as bulk sync
+    does for its many rows. The cache lives in the session's ``info`` and is gone afterwards."""
+    db.info[_SUBSCRIBERS] = {}
+    try:
+        yield
+    finally:
+        db.info.pop(_SUBSCRIBERS, None)
+
+
 async def subscribed(db: AsyncSession, org_id: uuid.UUID, event_type: str) -> list[uuid.UUID]:
-    return list(
+    cache = db.info.get(_SUBSCRIBERS)
+    if cache is not None and (org_id, event_type) in cache:
+        return cache[org_id, event_type]
+    endpoints = list(
         (
             await db.execute(
                 select(WebhookEndpoint.id).where(
@@ -106,6 +124,9 @@ async def subscribed(db: AsyncSession, org_id: uuid.UUID, event_type: str) -> li
             )
         ).scalars()
     )
+    if cache is not None:
+        cache[org_id, event_type] = endpoints
+    return endpoints
 
 
 async def emit(db: AsyncSession, org_id: uuid.UUID, event_type: str, data: Data) -> None:
@@ -364,6 +385,11 @@ def tls_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+def printable(text: str) -> str:
+    """Only printable characters: a NUL byte cannot be stored in a text column at all."""
+    return "".join(c for c in text if c.isprintable())
+
+
 async def read_capped(chunks: AsyncIterator[bytes], limit: int = MAX_RESPONSE_BYTES) -> bytes:
     """At most ``limit`` bytes of a response body; the rest is never read."""
     received = b""
@@ -413,7 +439,7 @@ async def send(
                     if 200 <= response.status_code < 300:
                         return response.status_code, None
                     received = await read_capped(response.aiter_raw())
-                    text = received.decode("utf-8", "replace").strip()
+                    text = printable(received.decode("utf-8", "replace")).strip()
                     error = f"HTTP {response.status_code}" + (f": {text}" if text else "")
                     return response.status_code, error[:MAX_ERROR_CHARS]
     except BlockedAddress as exc:

@@ -166,9 +166,11 @@ async def count_seats(session: AsyncSession) -> int:
 
 
 async def assert_seat_available(session: AsyncSession, org: Organization) -> None:
-    # Serialize concurrent user creation so two requests cannot both take the last seat.
+    # Serialize concurrent user creation so two requests cannot both take the last seat. FOR NO
+    # KEY UPDATE: inserts that reference the organization (check-ins, logins) only need KEY SHARE,
+    # so a long bulk sync holding this does not block them.
     await session.execute(
-        select(Organization.id).where(Organization.id == org.id).with_for_update()
+        select(Organization.id).where(Organization.id == org.id).with_for_update(key_share=True)
     )
     limit = (org.settings.get("plan") or {}).get("max_employees")
     if limit is not None and await count_seats(session) >= limit:

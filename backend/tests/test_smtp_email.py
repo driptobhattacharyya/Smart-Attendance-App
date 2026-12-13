@@ -4,7 +4,7 @@ import ssl
 import pytest
 
 from app.core.config import Settings
-from app.core.email import EmailMessage, SmtpEmailSender, build_email_sender
+from app.core.email import EmailMessage, Outbox, SmtpEmailSender, build_email_sender
 
 
 class FakeSMTP:
@@ -31,6 +31,12 @@ class FakeSMTP:
 
     def send_message(self, msg):
         self.sent.append(msg)
+
+    def quit(self):
+        self.calls.append(("quit",))
+
+    def close(self):
+        pass
 
 
 def smtp_settings(**kw) -> Settings:
@@ -106,3 +112,78 @@ def test_production_refuses_console_backend():
     with pytest.raises(RuntimeError, match="EMAIL_BACKEND"):
         Settings(**prod).assert_production_ready()
     Settings(**prod, email_backend="smtp").assert_production_ready()
+
+
+BAD, OTHER = "nobody" + "@bad.test", "c" + "@d.test"
+
+
+def batch(n: int, bad: str | None = None) -> list[EmailMessage]:
+    out = [EmailMessage(f"p{i}@ok{i}.test", f"s{i}", f"token-{i}") for i in range(n)]
+    if bad is not None:
+        out[1] = EmailMessage(bad, "s", "secret-token-bad")
+    return out
+
+
+async def test_outbox_sends_many_messages_over_one_connection(monkeypatch):
+    FakeSMTP.instances.clear()
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    outbox = Outbox(list(batch(25)))
+    await outbox.flush(SmtpEmailSender(smtp_settings()))
+    (smtp,) = FakeSMTP.instances
+    assert smtp.calls[-1] == ("quit",)
+    assert [m["To"] for m in smtp.sent] == [f"p{i}@ok{i}.test" for i in range(25)]
+    assert smtp.calls == [
+        ("connect", "mail.example.com", 587),
+        ("starttls",),
+        ("login", "u", "p"),
+        ("quit",),
+    ]
+    assert outbox.messages == []
+
+
+async def test_one_refused_recipient_does_not_stop_the_batch(monkeypatch, caplog):
+    class Refusing(FakeSMTP):
+        def send_message(self, msg):
+            if msg["To"] == BAD:
+                raise smtplib.SMTPRecipientsRefused({msg["To"]: (550, b"no such user")})
+            super().send_message(msg)
+
+    FakeSMTP.instances.clear()
+    monkeypatch.setattr(smtplib, "SMTP", Refusing)
+    await Outbox(batch(5, bad=BAD)).flush(SmtpEmailSender(smtp_settings()))
+    (smtp,) = FakeSMTP.instances
+    assert smtp.calls[-1] == ("quit",)
+    assert [m["To"] for m in smtp.sent] == [
+        "p0@ok0.test",
+        "p2@ok2.test",
+        "p3@ok3.test",
+        "p4@ok4.test",
+    ]
+    assert "bad.test" in caplog.text and "SMTPRecipientsRefused" in caplog.text
+    assert "Could not send" not in caplog.text
+    assert BAD not in caplog.text and "secret-token" not in caplog.text
+
+
+async def test_a_dropped_connection_is_reopened_once(monkeypatch, caplog):
+    class Dropping(FakeSMTP):
+        def send_message(self, msg):
+            if len(FakeSMTP.instances) == 1 and len(self.sent) == 2:
+                raise smtplib.SMTPServerDisconnected("gone")
+            super().send_message(msg)
+
+    FakeSMTP.instances.clear()
+    monkeypatch.setattr(smtplib, "SMTP", Dropping)
+    await Outbox(batch(6)).flush(SmtpEmailSender(smtp_settings()))
+    first, second = FakeSMTP.instances
+    assert len(first.sent) == 2 and len(second.sent) == 3  # the third message was the casualty
+    assert "ok2.test" in caplog.text and "SMTPServerDisconnected" in caplog.text
+
+
+async def test_outbox_failure_logs_the_domain_only(caplog):
+    class Failing:
+        async def send(self, message):
+            raise RuntimeError("secret-token-123")
+
+    await Outbox([EmailMessage(OTHER, "s", "secret-token-123")]).flush(Failing())
+    assert "d.test" in caplog.text and "RuntimeError" in caplog.text
+    assert OTHER not in caplog.text and "secret-token-123" not in caplog.text

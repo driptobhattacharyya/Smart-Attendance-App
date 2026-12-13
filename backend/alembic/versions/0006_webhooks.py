@@ -36,6 +36,7 @@ def upgrade() -> None:
             created_at timestamptz NOT NULL DEFAULT now(),
             disabled_reason text,
             consecutive_failures integer NOT NULL DEFAULT 0,
+            failing_since timestamptz,
             UNIQUE (org_id, id),
             FOREIGN KEY (org_id, created_by) REFERENCES users (org_id, id)
         )""",
@@ -59,9 +60,10 @@ def upgrade() -> None:
             FOREIGN KEY (org_id, endpoint_id) REFERENCES webhook_endpoints (org_id, id)
                 ON DELETE CASCADE
         )""",
-        # The delivery job's claim query, the deliveries list, and the retention job.
-        "CREATE INDEX webhook_deliveries_due_idx ON webhook_deliveries (next_attempt_at) "
-        "WHERE status = 'pending'",
+        # The delivery job's claim (each active endpoint's oldest due rows), the deliveries
+        # list, and the retention job.
+        "CREATE INDEX webhook_deliveries_endpoint_due_idx "
+        "ON webhook_deliveries (endpoint_id, next_attempt_at) WHERE status = 'pending'",
         "CREATE INDEX webhook_deliveries_endpoint_idx "
         "ON webhook_deliveries (endpoint_id, created_at DESC, id DESC)",
         "CREATE INDEX webhook_deliveries_delivered_idx ON webhook_deliveries (org_id, delivered_at) "
@@ -71,8 +73,8 @@ def upgrade() -> None:
         # Requests manage endpoints (never rewrite a secret) and only ever add deliveries; the
         # delivery and retention jobs write the rest with the system role.
         *tenant_table_statements("webhook_endpoints", app_privileges="SELECT, INSERT, DELETE"),
-        "GRANT UPDATE (url, events, active, disabled_reason, consecutive_failures) "
-        f"ON webhook_endpoints TO {APP_ROLE}",
+        "GRANT UPDATE (url, events, active, disabled_reason, consecutive_failures, "
+        f"failing_since) ON webhook_endpoints TO {APP_ROLE}",
         *tenant_table_statements("webhook_deliveries", app_privileges="SELECT, INSERT"),
     ]
     for statement in statements:

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
+from sqlalchemy import event
+
 from .attendance.helpers import make_office
 from .conftest import invite_token
 from .test_api_keys import auth, make_key
@@ -131,15 +135,15 @@ async def test_active_flag_disables_and_reenables(org, client, owner_conn):
 
 async def test_limits_and_validation(org, client):
     h = org.owner_headers
-    r = await client.put(URL, json={"people": [row(i) for i in range(501)]}, headers=h)
+    r = await client.put(URL, json={"people": [row(i) for i in range(201)]}, headers=h)
     assert r.status_code == 422
     r = await client.put(URL, json={"people": [row(1), row(1, name="Dup")]}, headers=h)
     assert r.status_code == 422
     r = await client.put(URL, json={"people": [{"name": "x"}]}, headers=h)
     assert r.status_code == 422
-    # 500 is accepted; the plan's employee limit then applies per row.
-    res = await sync(client, h, [row(i) for i in range(500)])
-    assert len(res) == 500 and res[0]["status"] == "created"
+    # 200 is accepted; the plan's employee limit then applies per row.
+    res = await sync(client, h, [row(i) for i in range(200)])
+    assert len(res) == 200 and res[0]["status"] == "created"
     assert res[-1]["error"]["code"] == "plan_limit_reached"
 
 
@@ -329,3 +333,54 @@ async def test_other_organizations_are_invisible(org, make_org, client):
     assert res[0]["user_id"] != mine[0]["user_id"] or res[0]["status"] == "error"
     theirs = await user_by_ext(client, other.owner_headers, "HR-1")
     assert theirs["name"] == "Theirs" and theirs["id"] == mine[0]["user_id"]
+
+
+@contextmanager
+def statements(app):
+    """Every SQL statement the request sessions send while the block runs."""
+    seen: list[str] = []
+
+    def record(conn, cursor, statement, *args):
+        seen.append(statement)
+
+    engine = app.state.db.app_engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+async def test_subscribers_are_resolved_once_per_call(org, client, app, owner_conn):
+    hook = await client.post(
+        f"{API}/integrations/webhooks",
+        json={"url": "http://127.0.0.1:9/a", "events": ["person.created", "person.updated"]},
+        headers=org.owner_headers,
+    )
+    assert hook.status_code == 201
+    with statements(app) as seen:
+        res = await sync(client, org.owner_headers, [row(i) for i in range(20)])
+    assert {r["status"] for r in res} == {"created"}
+    lookups = [s for s in seen if "FROM webhook_endpoints" in s]
+    assert len(lookups) == 1  # one per event type, not one per row
+    assert (
+        await owner_conn.fetchval(
+            "SELECT count(*) FROM webhook_deliveries WHERE event_type = 'person.created'"
+        )
+        == 20
+    )
+
+
+async def test_bulk_takes_the_payroll_lock_before_the_organization_row(org, client, app):
+    """The lock move takes the advisory lock exclusively and then the organization row; bulk
+    must take them in the same order or the two can deadlock."""
+    bob = await org.add_user("bob", external_id="HR-9")
+    body = [row(1), {"external_id": "HR-9", "name": "Bob", "email": bob["email"], "active": False}]
+    with statements(app) as seen:
+        res = await sync(client, org.owner_headers, body)
+    assert [r["status"] for r in res] == ["created", "updated"]
+    advisory = next(i for i, s in enumerate(seen) if "pg_advisory_xact_lock_shared" in s)
+    org_locks = [i for i, s in enumerate(seen) if "FROM organizations" in s and " FOR " in s]
+    assert org_locks and advisory < min(org_locks)
+    # A weak row lock: inserts that reference the organization (check-ins, logins) go on.
+    assert all("FOR NO KEY UPDATE" in seen[i] for i in org_locks)

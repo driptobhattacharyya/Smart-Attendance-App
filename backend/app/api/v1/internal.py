@@ -57,7 +57,7 @@ async def retention(db: Db, request: Request):
 
 @router.post("/deliver-webhooks")
 async def deliver_webhooks(db: Db, request: Request):
-    return await webhooks.deliver_webhooks(db, request.app.state.settings)
+    return await webhooks.deliver_webhooks(db, request.app.state.settings, request.app.state.email)
 
 
 @router.post("/recompute")
