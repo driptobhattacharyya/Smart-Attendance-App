@@ -93,6 +93,10 @@ class AttendanceDay(Base):
     flags: Mapped[list[str]] = mapped_column(JSONB, default=list)
     sessions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
     office_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # The office's name and timezone when the row was stored: a locked row reads the same after
+    # the office is renamed, re-zoned or deleted. NULL on rows stored before migration 0007.
+    office_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tz: Mapped[str | None] = mapped_column(Text, nullable=True)
     policy_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

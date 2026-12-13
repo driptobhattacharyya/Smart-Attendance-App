@@ -46,6 +46,7 @@ from .models import (
 from .rules import EffectivePolicy, policies_for_org, policy_for_day
 
 MAX_LOCK_STEP_DAYS = 400
+MATERIALISE_CHUNK = 1000  # rows per INSERT: 19 columns each stays under the 32767 bind limit
 
 
 async def lock_period(db: AsyncSession, org_id: uuid.UUID, *, exclusive: bool = False) -> None:
@@ -102,13 +103,21 @@ def local_date(instant: datetime, timezone: str) -> date:
 
 def has_day_row(user: User, day: date, timezone: str) -> bool:
     """The one rule for which days a person has an attendance row when none is stored: from the
-    local day they were created through the local day they were disabled, inclusive. Invited
-    people have none. Lock materialisation and every live report use it, so a day reads the same
+    local day they were created through the local day they were disabled, inclusive; someone
+    re-enabled has none strictly between the disable day and the re-enable day. Invited people have
+    none. Lock materialisation and every live report use it, so a day reads the same
     immediately before and after it is locked. ``timezone`` is the person's office timezone."""
     if user.status == "invited" or day < local_date(user.created_at, timezone):
         return False
     if user.status == "disabled":
         return user.disabled_at is not None and day <= local_date(user.disabled_at, timezone)
+    # shortcut: only the latest disabled gap is remembered, add an employment-periods table when someone is disabled twice inside one unlocked period  # noqa: E501
+    if user.disabled_at is not None and user.reenabled_at is not None:
+        gap_after, gap_before = (
+            local_date(user.disabled_at, timezone),
+            local_date(user.reenabled_at, timezone),
+        )
+        return not gap_after < day < gap_before
     return True
 
 
@@ -295,6 +304,34 @@ async def approved_request_days(
     return days
 
 
+def day_values(
+    user: User, office: Office | None, record: DayRecord, policy_id: uuid.UUID | None, now: datetime
+) -> dict[str, Any]:
+    """An ``attendance_days`` row. It keeps the office's name and timezone as they are now, so a
+    stored (and later locked) row reads the same after the office changes or is deleted."""
+    return dict(
+        org_id=user.org_id,
+        user_id=user.id,
+        day=record.day,
+        first_in=record.first_in,
+        last_out=record.last_out,
+        worked_minutes=record.worked_minutes,
+        away_minutes=record.away_minutes,
+        break_minutes=record.break_minutes,
+        late_minutes=record.late_minutes,
+        early_leave_minutes=record.early_leave_minutes,
+        overtime_minutes=record.overtime_minutes,
+        status=record.status,
+        flags=record.flags,
+        sessions=[s.to_json() for s in record.sessions],
+        office_id=user.office_id,
+        office_name=office.name if office else None,
+        tz=office_info(office).timezone,
+        policy_id=policy_id,
+        computed_at=now,
+    )
+
+
 async def recompute_days(
     db: AsyncSession,
     user: User,
@@ -374,25 +411,7 @@ async def recompute_days(
                 )
             )
             continue
-        values = dict(
-            org_id=user.org_id,
-            user_id=user.id,
-            day=day,
-            first_in=record.first_in,
-            last_out=record.last_out,
-            worked_minutes=record.worked_minutes,
-            away_minutes=record.away_minutes,
-            break_minutes=record.break_minutes,
-            late_minutes=record.late_minutes,
-            early_leave_minutes=record.early_leave_minutes,
-            overtime_minutes=record.overtime_minutes,
-            status=record.status,
-            flags=record.flags,
-            sessions=[s.to_json() for s in record.sessions],
-            office_id=user.office_id,
-            policy_id=policy.id,
-            computed_at=now,
-        )
+        values = day_values(user, office, record, policy.id, now)
         stmt = insert(AttendanceDay).values(**values)
         await db.execute(
             stmt.on_conflict_do_update(
@@ -513,13 +532,26 @@ async def materialise_days(
     )
     policies = await policies_for_org(db)
     span = [first + timedelta(days=i) for i in range((through - first).days + 1)]
-    for user in users:
-        days = [
-            d for d in span if (user.id, d) not in stored and has_day_row(user, d, zones[user.id])
+    targets = [
+        (user, offices.get(user.office_id) if user.office_id else None, d)
+        for user in users
+        for d in span
+        if (user.id, d) not in stored and has_day_row(user, d, zones[user.id])
+    ]
+    # Every check-in of the organization waits while this runs: a few multi-row statements, not
+    # one per (person, day). Every day here is over everywhere, so each one gets its row.
+    for i in range(0, len(targets), MATERIALISE_CHUNK):
+        chunk = targets[i : i + MATERIALISE_CHUNK]
+        records = await compute_many(db, chunk, now, policies)
+        rows = [
+            day_values(u, office, records[(u.id, d)], policy_for_day(policies, d).id, now)
+            for u, office, d in chunk
         ]
-        if days:
-            office = offices.get(user.office_id) if user.office_id else None
-            await recompute_days(db, user, days, now=now, office=office, policies=policies)
+        await db.execute(
+            insert(AttendanceDay)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["org_id", "user_id", "day"])
+        )
 
 
 async def get_user(db: AsyncSession, user_id: uuid.UUID) -> User:

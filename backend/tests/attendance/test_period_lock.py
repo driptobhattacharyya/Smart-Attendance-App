@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import event
 
 from tests.conftest import make_settings
 
@@ -290,6 +291,29 @@ async def export_rows(client, world, day: date) -> dict[str, list[str]]:
     return {row["name"]: row for row in rows}
 
 
+def csv_rows(export: str) -> list[dict[str, str]]:
+    lines = export.strip().splitlines()
+    header = lines[0].split(",")
+    return [dict(zip(header, line.split(","), strict=True)) for line in lines[1:]]
+
+
+def sheet_matches_csv(sheet: dict, export: str) -> set[str]:
+    """The timesheet and the CSV hold the same (person, day) rows with the same numbers; returns
+    the names that have any."""
+    in_csv = {
+        (r["name"], r["date"]): (r["status"], int(r["worked_minutes"]), int(r["late_minutes"]))
+        for r in csv_rows(export)
+    }
+    in_sheet = {
+        (r["name"], d): (c["status"], c["worked_minutes"], c["late_minutes"])
+        for r in sheet["rows"]
+        for d, c in r["cells"].items()
+        if c["status"] is not None
+    }
+    assert in_sheet == in_csv
+    return {name for name, _ in in_csv}
+
+
 async def test_a_locked_absence_is_stored_and_frozen_in_every_read(world, client, owner_conn):
     TODAY = today()
     lock = TODAY - timedelta(days=2)
@@ -390,6 +414,11 @@ async def test_every_read_is_identical_immediately_before_and_after_locking(
     await owner_conn.execute(
         "UPDATE users SET status = 'disabled', disabled_at = $2 WHERE id = $1::uuid", gone, noon
     )
+    # direct joined and left today: nothing in the range, so no timesheet row either
+    r = await client.post(
+        f"{API}/people/{world.users['direct']['id']}/disable", headers=world.owner_headers
+    )
+    assert r.status_code == 200
     assert (
         await add_interval(client, world, first + timedelta(days=1), key="emp1")
     ).status_code == 201
@@ -415,6 +444,9 @@ async def test_every_read_is_identical_immediately_before_and_after_locking(
         return sheet.json(), export.text, me.json(), details
 
     before = await reads()
+    assert sheet_matches_csv(*before[:2]) == {"Emp1", "Emp2", "Outsider"}
+    names = {r["name"] for r in before[0]["rows"]}
+    assert "Outsider" in names and "Direct" not in names
     assert (await set_lock(client, world, lock)).status_code == 200
     after = await reads()
     assert after[0] == before[0]
@@ -509,3 +541,149 @@ async def test_a_writer_waits_for_a_lock_move_then_sees_it(world, client, owner_
         await owner_conn.execute("UPDATE organizations SET attendance_locked_through = $1", OPEN)
     r = await asyncio.wait_for(writer, 10)
     assert r.status_code == 409 and err(r) == "period_locked"
+
+
+async def test_the_recompute_job_stores_rows_only_inside_the_rule(world, client, owner_conn):
+    emp1, emp2, gone = (world.users[k]["id"] for k in ("emp1", "emp2", "outsider"))
+    now = datetime.now(UTC)
+    for uid, created in ((emp1, now - timedelta(days=5)), (gone, now - timedelta(days=10))):
+        await owner_conn.execute(
+            "UPDATE users SET created_at = $2 WHERE id = $1::uuid", uid, created
+        )
+    await owner_conn.execute(
+        "UPDATE users SET status = 'disabled', disabled_at = $2 WHERE id = $1::uuid",
+        gone,
+        now - timedelta(days=3),
+    )
+    # emp2 joined today, but an event of theirs dated before that still gets its day row
+    assert (await add_interval(client, world, days_ago(6))).status_code == 201
+    await owner_conn.execute("DELETE FROM attendance_days")
+    r = await client.post(
+        f"{API}/internal/jobs/recompute",
+        json={"start": str(days_ago(8)), "end": str(days_ago(1))},
+        headers=JOB,
+    )
+    assert r.status_code == 200
+    rows = await owner_conn.fetch("SELECT user_id, day FROM attendance_days")
+    got: dict[str, set[date]] = {}
+    for row in rows:
+        got.setdefault(str(row["user_id"]), set()).add(row["day"])
+    assert got == {
+        emp1: {days_ago(n) for n in range(1, 6)},  # created 5 days ago
+        emp2: {days_ago(6)},
+        gone: {days_ago(n) for n in range(3, 9)},  # through the disable day
+    }
+
+
+async def test_a_disabled_gap_has_no_rows_once_re_enabled(world, client, owner_conn):
+    emp1 = world.users["emp1"]["id"]
+    url = f"{API}/people/{emp1}"
+    assert (await client.post(f"{url}/disable", headers=world.owner_headers)).status_code == 200
+    assert (await client.post(f"{url}/enable", headers=world.owner_headers)).status_code == 200
+    user = await owner_conn.fetchrow(
+        "SELECT status, disabled_at, reenabled_at FROM users WHERE id = $1::uuid", emp1
+    )
+    assert user["status"] == "active" and user["disabled_at"] and user["reenabled_at"]
+    # as if employed 20 days, disabled 8 days ago and back 4 days ago
+    noon = datetime.combine(today(), datetime.min.time(), UTC) + timedelta(hours=12)
+    await owner_conn.execute(
+        "UPDATE users SET created_at = $2, disabled_at = $3, reenabled_at = $4 WHERE id = $1::uuid",
+        emp1,
+        noon - timedelta(days=20),
+        noon - timedelta(days=8),
+        noon - timedelta(days=4),
+    )
+    first, lock = days_ago(10), days_ago(2)
+    query = f"start={first}&end={lock}"
+    expected = {str(days_ago(n)) for n in (10, 9, 8, 4, 3, 2)}  # not 7, 6, 5
+
+    async def reads():
+        sheet = await client.get(f"{API}/reports/timesheet?{query}", headers=world.headers["admin"])
+        export = await client.get(
+            f"{API}/reports/export.csv?{query}", headers=world.headers["admin"]
+        )
+        sheet_matches_csv(sheet.json(), export.text)
+        assert {r["date"] for r in csv_rows(export.text) if r["name"] == "Emp1"} == expected
+        return sheet.json(), export.text
+
+    before = await reads()
+    assert (await set_lock(client, world, lock)).status_code == 200
+    assert await reads() == before
+    stored = await owner_conn.fetch(
+        "SELECT day FROM attendance_days WHERE user_id = $1::uuid AND day >= $2", emp1, first
+    )
+    assert {str(r["day"]) for r in stored} == expected
+    # disabling again forgets the old gap: the new one starts now
+    assert (await client.post(f"{url}/disable", headers=world.owner_headers)).status_code == 200
+    assert await owner_conn.fetchval(
+        "SELECT reenabled_at IS NULL FROM users WHERE id = $1::uuid", emp1
+    )
+
+
+async def test_a_lock_move_over_many_days_stores_what_the_per_day_path_stores(
+    world, client, owner_conn, monkeypatch, app
+):
+    from app.attendance import store
+
+    now = datetime.now(UTC)
+    await owner_conn.execute("UPDATE users SET created_at = $1", now - timedelta(days=15))
+    gone = world.users["outsider"]["id"]
+    await owner_conn.execute(
+        "UPDATE users SET status = 'disabled', disabled_at = $2 WHERE id = $1::uuid",
+        gone,
+        now - timedelta(days=7),
+    )
+    for key, n in (("emp1", 12), ("emp2", 4), ("emp2", 9)):
+        assert (await add_interval(client, world, days_ago(n), key=key)).status_code == 201
+    sql = (
+        "SELECT user_id, day, first_in, last_out, worked_minutes, away_minutes, break_minutes, "
+        "late_minutes, early_leave_minutes, overtime_minutes, status, flags, sessions, "
+        "office_id, office_name, tz, policy_id FROM attendance_days ORDER BY user_id, day"
+    )
+    # the reference: the recompute job stores one row at a time under the same rule
+    await owner_conn.execute("DELETE FROM attendance_days")
+    r = await client.post(
+        f"{API}/internal/jobs/recompute",
+        json={"start": str(days_ago(16)), "end": str(days_ago(2))},
+        headers=JOB,
+    )
+    assert r.status_code == 200
+    expected = [dict(row) for row in await owner_conn.fetch(sql)]
+    assert len(expected) > 7 * 10
+    await owner_conn.execute("DELETE FROM attendance_days")
+    monkeypatch.setattr(store, "MATERIALISE_CHUNK", 7)  # many chunks, one partial
+    inserts = 0
+
+    def count(conn, cursor, statement, *args):
+        nonlocal inserts
+        inserts += statement.startswith("INSERT INTO attendance_days")
+
+    engine = app.state.db.app_engine.sync_engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        assert (await set_lock(client, world, days_ago(2))).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert [dict(row) for row in await owner_conn.fetch(sql)] == expected
+    assert inserts == -(-len(expected) // 7)
+
+
+async def test_a_locked_csv_keeps_its_office_after_the_office_changes(world, client):
+    day = days_ago(2)
+    pune = await make_office(client, world, name="Pune", timezone="Asia/Kolkata")
+    await assign_office(client, world, "emp2", pune)
+    assert (await add_interval(client, world, day)).status_code == 201  # 09:00-17:00 UTC
+    assert (await set_lock(client, world, day)).status_code == 200
+    before = await export_rows(client, world, day)
+    assert (before["Emp2"]["office"], before["Emp2"]["first_in"]) == ("Pune", "14:30")
+    r = await client.patch(
+        f"{API}/places/offices/{pune['id']}",
+        json={"name": "Mumbai", "timezone": "America/New_York"},
+        headers=world.owner_headers,
+    )
+    assert r.status_code == 200, r.text
+    assert await export_rows(client, world, day) == before
+    await assign_office(client, world, "emp2", await make_office(client, world, name="Other"))
+    r = await client.delete(f"{API}/places/offices/{pune['id']}", headers=world.owner_headers)
+    assert r.status_code == 204, r.text
+    assert await export_rows(client, world, day) == before

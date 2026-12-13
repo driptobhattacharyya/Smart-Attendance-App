@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import Date, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import aliased
 
 from ..auth.deps import Ctx
@@ -590,6 +590,29 @@ def check_range(start: date, end: date) -> None:
         raise bad_request("range_too_large", f"At most {MAX_RANGE_DAYS} days at a time")
 
 
+def in_range(start: date, end: date):
+    """Who the timesheet lists: active people, and anyone else with a row in [start, end] --
+    stored, or under ``has_day_row`` (a disabled person between creation and disabling, in their
+    office's timezone). The CSV has exactly these people's rows."""
+    tz = func.coalesce(
+        select(Office.timezone).where(Office.id == User.office_id).scalar_subquery(), "UTC"
+    )
+
+    def local(col):
+        return cast(func.timezone(tz, col), Date)
+
+    return or_(
+        User.status == "active",
+        exists().where(AttendanceDay.user_id == User.id, AttendanceDay.day.between(start, end)),
+        and_(
+            User.status == "disabled",
+            User.disabled_at.is_not(None),
+            local(User.created_at) <= end,
+            local(User.disabled_at) >= start,
+        ),
+    )
+
+
 async def timesheet(
     ctx: Ctx,
     *,
@@ -601,7 +624,7 @@ async def timesheet(
     cursor: str | None,
 ) -> dict[str, Any]:
     check_range(start, end)
-    stmt = scoped_users(ctx)
+    stmt = scoped_users(ctx, active_only=False).where(in_range(start, end))
     if office_id:
         stmt = stmt.where(User.office_id == office_id)
     if department_id:
@@ -789,8 +812,11 @@ async def export_csv(
         for day in days:
             d = stored.get((u.id, day))
             if d is not None:
-                # In the timezone of the office the row was computed for, not the current one.
-                tz = ZoneInfo(_tz(offices.get(d.office_id) if d.office_id else None))
+                # The office the row was stored for, as it was then (rows from before migration
+                # 0007 carry no copy: the office as it is now), not the person's current office.
+                stored_office = offices.get(d.office_id) if d.office_id else None
+                office_name = d.office_name if d.tz else stored_office and stored_office.name
+                tz = ZoneInfo(d.tz or _tz(stored_office))
                 times = [hhmm(d.first_in, tz), hhmm(d.last_out, tz)]
                 numbers = [
                     d.worked_minutes,
@@ -801,6 +827,7 @@ async def export_csv(
                 ]
             elif (u.id, day) in filled:
                 d = filled[(u.id, day)]
+                office_name = office.name if office else None
                 times, numbers = ["", ""], [0, 0, 0, 0, 0]
             else:
                 continue
@@ -808,7 +835,7 @@ async def export_csv(
                 [
                     csv_text(u.employee_code),
                     csv_text(u.name),
-                    csv_text(office.name if office else ""),
+                    csv_text(office_name),
                     day.isoformat(),
                     d.status,
                     *times,

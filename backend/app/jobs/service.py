@@ -17,11 +17,13 @@ from typing import Any
 from sqlalchemy import delete, select, text
 
 from ..attendance.lifecycle import expire_if_needed
-from ..attendance.models import FaceChallengeUsed, PresenceSample
+from ..attendance.models import AttendanceEvent, FaceChallengeUsed, PresenceSample
 from ..attendance.rules import policies_for_org
 from ..attendance.store import (
     get_open_session,
+    has_day_row,
     lock_user,
+    office_info,
     open_session_query,
     recompute_days,
 )
@@ -155,7 +157,8 @@ async def recompute(
     user_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """Rebuild ``attendance_days`` from the event log for a date range (after a policy or office
-    change, or to materialise absences). Active users get a row for every day that is over."""
+    change, or to materialise absences). Each person gets a row for every day that is over and
+    that ``has_day_row`` allows, plus every day that has events of theirs."""
     if end < start or (end - start).days + 1 > MAX_RECOMPUTE_DAYS:
         raise ValueError(f"range must be 1..{MAX_RECOMPUTE_DAYS} days")
     days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
@@ -168,11 +171,22 @@ async def recompute(
             stmt = select(User)
             if user_id:
                 stmt = stmt.where(User.id == user_id)
+            active = set(
+                (
+                    await db.execute(
+                        select(AttendanceEvent.user_id, AttendanceEvent.day)
+                        .where(AttendanceEvent.day.between(start, end))
+                        .distinct()
+                    )
+                ).all()
+            )
             for user in (await db.execute(stmt)).scalars():
                 if user.status == "invited":
                     continue
                 office = offices.get(user.office_id) if user.office_id else None
-                await recompute_days(db, user, days, now=now, office=office, policies=policies)
+                tz = office_info(office).timezone
+                mine = [d for d in days if (user.id, d) in active or has_day_row(user, d, tz)]
+                await recompute_days(db, user, mine, now=now, office=office, policies=policies)
                 users_done += 1
         orgs += 1
     return {"orgs": orgs, "users": users_done, "days": len(days)}

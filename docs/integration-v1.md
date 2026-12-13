@@ -148,8 +148,17 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   day live; they read the stored row.
 - A person has a row for every day from the day they were created through the day they were
   disabled (inclusive, in their office's timezone) and none outside that, unless one is stored
-  from their events. The lock move and every report (timesheet, CSV, day detail, my days) apply
-  this one rule, so a day reads the same immediately before and after it is locked.
+  from their events. Someone disabled and later re-enabled has no row on the days strictly
+  between the disable day and the re-enable day (`users.disabled_at` is kept, `reenabled_at` is
+  set); only the latest such gap is remembered, so disabling the same person twice inside one
+  unlocked period loses the earlier gap. The lock move, the recompute job and every report
+  (timesheet, CSV, day detail, my days) apply this one rule, so a day reads the same immediately
+  before and after it is locked. The timesheet lists every active person plus anyone else with a
+  row in the range (a disabled person included), exactly the people the CSV has rows for.
+- A stored day row keeps the name and timezone of the office it was computed for. The CSV shows
+  that office name and those times for stored rows, so a locked CSV stays the same after the
+  office is renamed, re-zoned or deleted, or the person moves. Rows stored before this existed
+  fall back to the office as it is now.
 - Writers of attendance data take a shared advisory lock on the organization and the lock move
   takes it exclusively, so a write cannot slip in between the check and the move.
 - A policy whose `effective_from` falls on or before the lock is refused with 409 `period_locked`.

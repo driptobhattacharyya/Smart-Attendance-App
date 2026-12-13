@@ -387,6 +387,7 @@ async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
     before = snapshot(user)
     user.status = "disabled"
     user.disabled_at = utcnow()
+    user.reenabled_at = None
     revoked = await revoke_user_sessions(ctx.db, user.id)
     # Biometric data of someone who left is deleted; an open session is closed.
     face_deleted = await delete_enrollment(ctx.db, user.id)
@@ -427,7 +428,8 @@ async def enable_user(ctx: Ctx, user_id: uuid.UUID, *, send_invite: bool = True)
     await assert_seat_available(ctx.db, ctx.org)
     before = snapshot(user)
     user.status = "active" if user.password_hash else "invited"
-    user.disabled_at = None
+    # disabled_at stays: the days between it and reenabled_at have no attendance rows
+    user.reenabled_at = utcnow()
     await ctx.db.flush()
     if user.status == "invited" and send_invite:
         await issue_invite(ctx, user)

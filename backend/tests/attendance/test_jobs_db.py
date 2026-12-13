@@ -118,6 +118,8 @@ async def test_recompute_job_rebuilds_days_from_events(world, client, owner_conn
     await check_in(client, world, "emp1")
     await client.post(f"{API}/attendance/check-out", json={}, headers=world.headers["emp1"])
     await owner_conn.execute("DELETE FROM attendance_days")
+    # employed for a while: a day before someone existed never gets a row
+    await owner_conn.execute("UPDATE users SET created_at = now() - interval '5 days'")
     today = date.today()
     r = await client.post(
         f"{API}/internal/jobs/recompute",
