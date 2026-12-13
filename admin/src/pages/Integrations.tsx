@@ -14,6 +14,7 @@ import type { Tone } from "../ui/misc";
 import { Button, IconButton } from "../ui/Button";
 import { Field, Input } from "../ui/form";
 import { Dialog } from "../ui/Dialog";
+import { Webhooks } from "./Webhooks";
 
 type ApiKey = components["schemas"]["ApiKeyOut"];
 type ApiKeyCreated = components["schemas"]["ApiKeyCreated"];
@@ -40,6 +41,7 @@ export function Integrations() {
       <PageHeader title="Integrations" description="Connect your HR or payroll system, and keep payroll numbers final." />
       <div className="space-y-6">
         <ApiKeys />
+        <Webhooks />
         <PayrollLock canEdit={can(P.policiesManage)} />
       </div>
     </>
