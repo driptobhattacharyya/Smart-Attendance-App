@@ -93,34 +93,40 @@ class SmtpEmailSender:
 
     def _send_many(self, messages: list[EmailMessage]) -> None:
         """One connection for the lot. A message the server refuses is logged and skipped. A
-        connection that cannot be opened, or drops, is opened again once for the rest; if that
-        fails too, the rest are logged as failed."""
+        connection that cannot be opened, or drops, is opened again once and the message it failed
+        on is tried again; if that fails too, it and the rest are logged as failed."""
         client: smtplib.SMTP | None = None
         reopen = True
         try:
             for i, message in enumerate(messages):
-                try:
-                    if client is None:
-                        client = self._connect()
-                    client.send_message(self._mime(message))
-                except Exception as exc:
-                    _log_failure(message, exc)
-                    # Every SMTPException is an OSError; only these mean the connection is gone.
-                    broken = (
-                        client is None
-                        or isinstance(exc, smtplib.SMTPServerDisconnected)
-                        or (isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException))
-                    )
-                    if not broken:
-                        continue
-                    if client is not None:
-                        client.close()
-                        client = None
-                    if not reopen:
+                while True:
+                    try:
+                        if client is None:
+                            client = self._connect()
+                        client.send_message(self._mime(message))
+                        break
+                    except Exception as exc:
+                        # Every SMTPException is an OSError; only these mean the connection is gone.
+                        broken = (
+                            client is None
+                            or isinstance(exc, smtplib.SMTPServerDisconnected)
+                            or (
+                                isinstance(exc, OSError)
+                                and not isinstance(exc, smtplib.SMTPException)
+                            )
+                        )
+                        if client is not None and broken:
+                            client.close()
+                            client = None
+                        if broken and reopen:
+                            reopen = False
+                            continue
+                        _log_failure(message, exc)
+                        if not broken:
+                            break
                         for rest in messages[i + 1 :]:
                             _log_failure(rest, exc)
                         return
-                    reopen = False
         finally:
             if client is not None:
                 try:

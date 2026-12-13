@@ -134,6 +134,7 @@ def _queue_deactivation_mail(
     """Plain text to each owner: which URL, why, and where to turn it back on (no payload or
     secret)."""
     link = f"{settings.public_app_url.rstrip('/')}/integrations"
+    url = url.split("?", 1)[0].split("#", 1)[0]  # a query string may carry the receiver's token
     for owner in owners:
         outbox.add(
             owner.email,

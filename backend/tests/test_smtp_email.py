@@ -175,8 +175,9 @@ async def test_a_dropped_connection_is_reopened_once(monkeypatch, caplog):
     monkeypatch.setattr(smtplib, "SMTP", Dropping)
     await Outbox(batch(6)).flush(SmtpEmailSender(smtp_settings()))
     first, second = FakeSMTP.instances
-    assert len(first.sent) == 2 and len(second.sent) == 3  # the third message was the casualty
-    assert "ok2.test" in caplog.text and "SMTPServerDisconnected" in caplog.text
+    # The message that met the dropped connection is sent again on the new one: nothing is lost.
+    assert len(first.sent) == 2 and len(second.sent) == 4
+    assert "SMTPServerDisconnected" not in caplog.text
 
 
 async def test_outbox_failure_logs_the_domain_only(caplog):
