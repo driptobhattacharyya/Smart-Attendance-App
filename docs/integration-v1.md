@@ -38,7 +38,8 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   filterable with `GET /people?external_id=`.
 - A duplicate is a 409 with code `external_id_taken`.
 - The attendance CSV export gains a final column `external_id` (appended, so existing column
-  positions do not move). Timesheet rows gain `external_id` next to `employee_code`.
+  positions do not move), quoted the same formula-safe way as every other text cell. Timesheet
+  rows gain `external_id` next to `employee_code`.
 
 ## 2. API keys
 
@@ -62,6 +63,21 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   `/auth`, `/people/me`, `/attendance` self-service, key and webhook management) reject key
   principals with 403 `user_required`. The rule is enforced centrally (a dependency), and a test
   walks the route table to prove no user-only route accepts a key.
+- Routes are closed to keys by default. A route admits keys only when its guard is built with
+  `api_key=True`. The routes that do: `GET /org`; `GET, POST /people`; `PATCH /people/{id}`;
+  `POST /people/{id}/disable|enable`; `POST /departments`; `PATCH, DELETE /departments/{id}`;
+  `GET /reports/dashboard|timesheet|export.csv`. The live presence board (`/reports/presence`) is
+  for signed-in users only.
+- Role ceiling: a key may create, edit, disable or assign only roles no stronger than employee or
+  manager, judged by the permissions the stored role holds, not by its name. Anything else is 403
+  `role_not_manageable`. Without this a `people.manage` key could mint an administrator, or take
+  one over by changing their e-mail and asking for a password reset.
+- Whenever a person's e-mail changes (any caller), the old address gets a notice with no link and
+  that person's unused invite and reset tokens are voided.
+- `integrations.read` is held by the owner role only. When the user who created a key is disabled
+  or loses the authority to create it, their keys are revoked in the same transaction, one audit
+  row each.
+- The app role may `SELECT`, `INSERT` and `UPDATE (revoked_at)` on `api_keys`, nothing more.
 - `last_used_at` is updated at most once a minute per key.
 - Management, user principals with `org.manage` only:
   `GET /integrations/api-keys`, `POST /integrations/api-keys` (`name`, `permissions`,
@@ -102,7 +118,8 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   `manager_external_id` is a row error.
 - `active: false` disables the user through the existing disable path (sessions revoked);
   `active: true` re-enables a disabled user. The last owner cannot be disabled or demoted, as today.
-- `role_key` may not be `owner` through this endpoint.
+- `role_key` may not be `owner` through this endpoint, and the API key role ceiling of section 2
+  applies to every row (both the role being assigned and the role the person already holds).
 - New users are created in the `invited` state through the existing create path; invites are sent
   only when `send_invites` is true. The employee limit of the plan applies.
 - Each person is applied in its own savepoint. The response is 200 with one result per input row,
@@ -115,10 +132,20 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
 - `organizations.attendance_locked_through date NULL`. Every attendance day on or before this date
   is frozen.
 - `PUT /orgs/current/attendance-lock` with `{"locked_through": "2026-11-30" | null}`, permission
-  `policies.manage`, user principals only. The date may not be in the future (in the
-  organization's latest office timezone; UTC when it has no office). Moving the lock backwards or
-  clearing it is allowed and audited as `attendance.lock_moved` with before and after.
-- Returned by `GET /orgs/current` and readable by keys with `integrations.read`.
+  `policies.manage`, user principals only. The date must be strictly before today in every office
+  timezone (and in UTC when the organization has no office or has people without one); otherwise
+  400 `lock_in_future` with `latest_allowed`. A session still open on a day the lock would cover
+  is 409 `open_sessions`. Moving the lock backwards or clearing it is allowed and audited as
+  `attendance.lock_moved` with before and after.
+- Moving the lock forward stores the day row of every person for every newly locked day, so the
+  numbers payroll read can never be recomputed differently later. Reports never compute a locked
+  day live; they read the stored row.
+- Writers of attendance data take a shared advisory lock on the organization and the lock move
+  takes it exclusively, so a write cannot slip in between the check and the move.
+- A policy whose `effective_from` falls on or before the lock is refused with 409 `period_locked`.
+- Read with `GET /orgs/current/attendance-lock` (`policies.manage`, `reports.export` or
+  `attendance.view.org`; signed-in users). Also returned as `attendance_locked_through` by
+  `GET /org`, which keys holding `integrations.read` can call.
 - While a day is locked: manual corrections, voids, and the approval of a correction, leave or WFH
   request touching that day are refused with 409 `period_locked` (the response names the lock
   date). Creating a request for a locked day is refused the same way. Nothing else is blocked:
@@ -173,9 +200,9 @@ Each task is one implementer, one or more commits, then an independent review be
 task starts.
 
 1. External IDs (migration 0003, people API, CSV column).
-2. API keys (migration 0004, `get_ctx`, user-only guard, management endpoints).
+2. API keys (migration 0005, `get_ctx`, user-only guard, management endpoints).
 3. Bulk people sync.
-4. Payroll period lock (migration 0005).
+4. Payroll period lock (migration 0004).
 5. Webhooks (migration 0006, outbox, delivery job, schedule in `infra/aws/template.yaml`).
 6. Admin Integrations page and regenerated API types.
 7. Refresh `README.md`, `docs/api-v1.md` and `docs/deploy.md` (they still describe MongoDB).
