@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .attendance.helpers import make_office
+from .conftest import invite_token
 from .test_api_keys import auth, make_key
 
 API = "/api/v1"
@@ -100,11 +101,12 @@ async def test_manager_resolved_in_any_order_and_row_errors(org, client, owner_c
     # Department matched case-insensitively: one department, shared.
     assert two["department_id"] == (await user_by_ext(client, h, "HR-6"))["department_id"]
     assert await owner_conn.fetchval("SELECT count(*) FROM departments") == 1
-    # A failed row leaves nothing behind.
-    for n in (3, 4, 5):
+    # A row failing before its write leaves nothing behind; an unknown manager only skips pass 2.
+    for n in (3, 5):
         assert (await client.get(f"{API}/people?external_id=HR-{n}", headers=h)).json()[
             "items"
         ] == []
+    assert (await user_by_ext(client, h, "HR-4"))["manager_id"] is None
 
 
 async def test_active_flag_disables_and_reenables(org, client, owner_conn):
@@ -121,10 +123,10 @@ async def test_active_flag_disables_and_reenables(org, client, owner_conn):
     res = await sync(client, h, [{**body, "active": True}])
     assert res[0]["status"] == "updated"
     assert (await user_by_ext(client, h, "HR-9"))["status"] == "active"
-    # a new person sent inactive is created disabled
+    # inactive people who never had an account are not imported
     res = await sync(client, h, [row(1, active=False)])
-    assert res[0]["status"] == "created"
-    assert (await user_by_ext(client, h, "HR-1"))["status"] == "disabled"
+    assert res[0]["status"] == "unchanged" and res[0]["user_id"] is None
+    assert (await client.get(f"{API}/people?external_id=HR-1", headers=h)).json()["items"] == []
 
 
 async def test_limits_and_validation(org, client):
@@ -173,17 +175,23 @@ async def test_key_can_sync_but_not_touch_administrators(team_org, client, mailb
     assert res[0]["error"]["code"] == "role_not_manageable"
 
 
-async def test_last_owner_cannot_be_disabled(org, client):
+async def test_last_owner_cannot_be_demoted(org, client):
     owner = org.users["owner"]
     res = await sync(
         client,
         org.owner_headers,
-        [{"external_id": "OWN", "name": owner["name"], "email": owner["email"], "active": False}],
+        [
+            {
+                "external_id": "OWN",
+                "name": owner["name"],
+                "email": owner["email"],
+                "role_key": "admin",
+            }
+        ],
     )
-    assert res[0]["status"] == "error"
-    assert res[0]["error"]["code"] in {"last_owner", "cannot_disable_self"}
-    me = await client.get(f"{API}/people/me", headers=org.owner_headers)
-    assert me.status_code == 200
+    assert res[0]["status"] == "error" and res[0]["error"]["code"] == "last_owner"
+    stored = (await client.get(f"{API}/people/{owner['id']}", headers=org.owner_headers)).json()
+    assert stored["role_key"] == "owner"
 
 
 async def test_send_invites_flag(org, client, mailbox):
@@ -193,3 +201,131 @@ async def test_send_invites_flag(org, client, mailbox):
     await sync(client, h, [row(3), row(4), row(1)], send_invites=True)
     assert len(mailbox.to("p3@example.com")) == 1 and len(mailbox.to("p4@example.com")) == 1
     assert mailbox.to("p1@example.com") == []  # existing person: no invite
+
+
+async def test_failed_row_rolls_back_mail_and_department(org, client, mailbox):
+    h = org.owner_headers
+    owner = org.users["owner"]
+    sent = len(mailbox.outbox)
+    patch = await client.patch(
+        f"{API}/people/{owner['id']}", json={"external_id": "OWN"}, headers=h
+    )
+    assert patch.status_code == 200
+    # The e-mail change queues a notice and the department is created, then the disable fails.
+    res = await sync(
+        client,
+        h,
+        [
+            {
+                "external_id": "OWN",
+                "name": owner["name"],
+                "email": "new-owner@example.com",
+                "department": "Ghost Dept",
+                "active": False,
+            }
+        ],
+    )
+    assert res[0]["status"] == "error" and res[0]["error"]["code"] == "cannot_disable_self"
+    assert len(mailbox.outbox) == sent
+    assert (await client.get(f"{API}/departments", headers=h)).json() == []
+    stored = (await client.get(f"{API}/people/{owner['id']}", headers=h)).json()
+    assert stored["email"] == owner["email"]
+
+
+async def test_admin_cannot_modify_an_owner(team_org, client, mailbox):
+    owner = team_org.users["owner"]
+    patch = await client.patch(
+        f"{API}/people/{owner['id']}", json={"external_id": "OWN"}, headers=team_org.owner_headers
+    )
+    assert patch.status_code == 200
+    ah = team_org.headers["admin"]
+    base = {"external_id": "OWN", "email": owner["email"]}
+    res = []
+    for extra in (
+        {"name": "Renamed"},
+        {"name": owner["name"], "email": "evil@example.com"},
+        {"name": owner["name"], "active": False},
+    ):
+        res += await sync(client, ah, [{**base, **extra}])
+    assert [r["status"] for r in res] == ["error"] * 3
+    stored = (
+        await client.get(f"{API}/people/{owner['id']}", headers=team_org.owner_headers)
+    ).json()
+    assert stored["name"] == owner["name"] and stored["email"] == owner["email"]
+    assert stored["status"] == "active" and mailbox.to("evil@example.com") == []
+
+
+async def test_email_change_notifies_old_address_and_voids_tokens(org, client, mailbox):
+    h = org.owner_headers
+    r = await client.post(
+        f"{API}/people",
+        json={"name": "N", "email": "old@example.com", "external_id": "HR-1"},
+        headers=h,
+    )
+    assert r.status_code == 201
+    token = invite_token(mailbox, "old@example.com")
+    before = len(mailbox.to("old@example.com"))
+    res = await sync(client, h, [{"external_id": "HR-1", "name": "N", "email": "new@example.com"}])
+    assert res[0]["status"] == "updated"
+    assert len(mailbox.to("old@example.com")) == before + 1
+    assert "http" not in mailbox.to("old@example.com")[-1].body
+    r = await client.post(
+        f"{API}/auth/invite/accept", json={"token": token, "password": "Str0ng!Passw0rd"}
+    )
+    assert r.status_code >= 400
+
+
+async def test_reenable_sends_no_invite_unless_asked(org, client, mailbox):
+    h = org.owner_headers
+    r = await client.post(
+        f"{API}/people",
+        json={"name": "N", "email": "n@example.com", "external_id": "HR-1"},
+        headers=h,
+    )
+    assert r.status_code == 201
+    base = {"external_id": "HR-1", "name": "N"}
+    await sync(client, h, [{**base, "email": "n@example.com", "active": False}])
+    # a key-style attack: change the address while disabled, then re-enable
+    res = await sync(client, h, [{**base, "email": "n2@example.com", "active": True}])
+    assert res[0]["status"] == "updated"
+    assert (await user_by_ext(client, h, "HR-1"))["status"] == "invited"
+    assert mailbox.to("n2@example.com") == []
+    await sync(client, h, [{**base, "email": "n2@example.com", "active": False}])
+    await sync(client, h, [{**base, "email": "n2@example.com", "active": True}], send_invites=True)
+    assert len(mailbox.to("n2@example.com")) == 1
+
+
+async def test_blank_values_are_422(org, client):
+    h = org.owner_headers
+    for bad in ({"name": "   "}, {"employee_code": " "}, {"department": "  "}, {"office": " "}):
+        r = await client.put(URL, json={"people": [{**row(1), **bad}]}, headers=h)
+        assert r.status_code == 422, bad
+
+
+async def test_manager_cycle_is_a_row_error_and_people_are_kept(org, client):
+    h = org.owner_headers
+    res = await sync(
+        client,
+        h,
+        [row(1, manager_external_id="HR-2"), row(2, manager_external_id="HR-1")],
+    )
+    assert [r["status"] for r in res] == ["created", "error"]
+    assert res[1]["error"]["code"] == "reporting_cycle" and res[1]["user_id"]
+    one, two = await user_by_ext(client, h, "HR-1"), await user_by_ext(client, h, "HR-2")
+    assert one["manager_id"] == two["id"] and two["manager_id"] is None
+    # second identical call: HR-1 unchanged, HR-2 still refused
+    res = await sync(
+        client, h, [row(1, manager_external_id="HR-2"), row(2, manager_external_id="HR-1")]
+    )
+    assert [r["status"] for r in res] == ["unchanged", "error"]
+
+
+async def test_other_organizations_are_invisible(org, make_org, client):
+    other = await make_org("Other Co")
+    mine = await sync(client, other.owner_headers, [row(1, name="Theirs")])
+    assert mine[0]["status"] == "created"
+    k = auth(await make_key(org, client))
+    res = await sync(client, k, [row(1, name="Mine")])
+    assert res[0]["user_id"] != mine[0]["user_id"] or res[0]["status"] == "error"
+    theirs = await user_by_ext(client, other.owner_headers, "HR-1")
+    assert theirs["name"] == "Theirs" and theirs["id"] == mine[0]["user_id"]

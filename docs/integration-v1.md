@@ -115,7 +115,12 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
 - `department` and `office` are names, matched case-insensitively. An unknown department is
   created. An unknown office is a row error (offices need coordinates, so they cannot be invented).
 - Managers are resolved in a second pass so order inside the batch does not matter. An unknown
-  `manager_external_id` is a row error.
+  `manager_external_id` is a row error (`unknown_manager`); the person stays created or updated
+  without the manager change. Reporting loops are refused with the single-person code
+  `reporting_cycle`.
+- A person who does not exist yet and is sent with `active: false` is not imported: the row is
+  `unchanged` with `user_id` null. People who never had an account and are inactive in the HRMS are
+  not imported. Re-enabling a person mails an invite only when `send_invites` is true.
 - `active: false` disables the user through the existing disable path (sessions revoked);
   `active: true` re-enables a disabled user. The last owner cannot be disabled or demoted, as today.
 - `role_key` may not be `owner` through this endpoint, and the API key role ceiling of section 2

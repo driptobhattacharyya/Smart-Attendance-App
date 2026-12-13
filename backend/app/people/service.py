@@ -410,7 +410,7 @@ async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
     return user
 
 
-async def enable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
+async def enable_user(ctx: Ctx, user_id: uuid.UUID, *, send_invite: bool = True) -> User:
     user = await get_user(ctx, user_id)
     await assert_caller_may_manage(ctx, user.role_key)
     if user.status != "disabled":
@@ -422,7 +422,7 @@ async def enable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
     user.status = "active" if user.password_hash else "invited"
     user.disabled_at = None
     await ctx.db.flush()
-    if user.status == "invited":
+    if user.status == "invited" and send_invite:
         await issue_invite(ctx, user)
     await ctx.audit("people.enable", "user", user.id, before, snapshot(user))
     return user

@@ -104,17 +104,21 @@ class DepartmentOut(BaseModel):
 UserStatus = Literal["active", "invited", "disabled"]
 
 
+BulkText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+BulkCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
 class BulkPerson(BaseModel):
     """One HRMS row. An omitted optional field leaves the stored value alone; null clears
     phone, department, office and manager."""
 
     external_id: ExternalId
-    name: str = Field(min_length=1, max_length=120)
+    name: BulkText
     email: EmailStr
-    employee_code: str | None = Field(default=None, min_length=1, max_length=40)
+    employee_code: BulkCode | None = None
     phone: str | None = Field(default=None, max_length=40)
-    department: str | None = Field(default=None, min_length=1, max_length=120)
-    office: str | None = Field(default=None, min_length=1, max_length=120)
+    department: BulkText | None = None
+    office: BulkText | None = None
     manager_external_id: ExternalId | None = None
     role_key: str | None = Field(default=None, max_length=40)
     active: bool | None = None
