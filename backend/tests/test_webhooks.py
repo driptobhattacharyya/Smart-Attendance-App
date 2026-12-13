@@ -25,6 +25,7 @@ from cryptography.x509.oid import NameOID
 
 from app.core.config import Settings
 from app.core.crypto import DecryptionError
+from app.core.email import Outbox
 from app.integrations import webhooks
 from app.integrations.webhooks import EVENT_TYPES, address_allowed, decrypt_secret
 from app.jobs import webhooks as job
@@ -420,36 +421,69 @@ async def test_retry_backoff_then_failed(org, client, owner_conn, receiver):
     assert failures == 8
 
 
-async def test_fifty_consecutive_failures_deactivate_and_a_success_resets(
-    org, client, owner_conn, receiver
-):
-    hook = await make_hook(org, client, receiver.url, ["person.created"])
-    await owner_conn.execute("UPDATE webhook_endpoints SET consecutive_failures = 48")
-    await ping(org, client, hook)
-    assert (await run_job(client))["delivered"] == 1
-    assert await owner_conn.fetchval("SELECT consecutive_failures FROM webhook_endpoints") == 0
+async def endpoint_row(owner_conn):
+    return await owner_conn.fetchrow("SELECT * FROM webhook_endpoints")
 
+
+def switched_off_mails(mailbox) -> list:
+    return [m for m in mailbox.outbox if "switched off" in m.subject]
+
+
+async def test_a_burst_of_failures_inside_a_day_does_not_deactivate(
+    org, client, owner_conn, receiver, mailbox
+):
     receiver.reply = lambda: (503, {}, b"")
-    await owner_conn.execute("UPDATE webhook_endpoints SET consecutive_failures = 48")
+    hook = await make_hook(org, client, receiver.url, ["person.created"])
+    await due_rows(owner_conn, org, hook, 60, "new")  # a short outage during a burst
+    for _ in range(40):  # PER_ENDPOINT at a time, so a few runs
+        if not (await run_job(client))["retrying"]:
+            break
+    endpoint = await endpoint_row(owner_conn)
+    assert endpoint["consecutive_failures"] == 60 and endpoint["active"]
+    first = endpoint["failing_since"]
+    assert first is not None and datetime.now(UTC) - first < timedelta(hours=1)
+    assert switched_off_mails(mailbox) == []
+    # Still queued for: the endpoint keeps receiving events.
+    await org.add_user("newbie")
+    assert len(await rows(owner_conn, "person.created")) == 1
+
+
+async def test_a_day_old_streak_deactivates_and_mails_the_owner_once(
+    org, client, owner_conn, receiver, mailbox
+):
+    receiver.reply = lambda: (503, {}, b"")
+    hook = await make_hook(org, client, receiver.url, ["person.created"])
+    await owner_conn.execute(
+        "UPDATE webhook_endpoints SET consecutive_failures = 48, "
+        "failing_since = now() - interval '25 hours'"
+    )
     await ping(org, client, hook)
     assert (await run_job(client))["retrying"] == 1
-    endpoint = await owner_conn.fetchrow("SELECT * FROM webhook_endpoints")
+    endpoint = await endpoint_row(owner_conn)
     assert endpoint["active"] and endpoint["consecutive_failures"] == 49
+    assert switched_off_mails(mailbox) == []
     await make_due(owner_conn)
+    await due_rows(owner_conn, org, hook, 1, "new")  # two failures in the same run
     await run_job(client)
-    endpoint = await owner_conn.fetchrow("SELECT * FROM webhook_endpoints")
-    assert not endpoint["active"] and endpoint["consecutive_failures"] == 50
-    assert "50 consecutive failed deliveries" in endpoint["disabled_reason"]
+    endpoint = await endpoint_row(owner_conn)
+    assert not endpoint["active"] and endpoint["consecutive_failures"] >= 50
+    assert "24 hours" in endpoint["disabled_reason"]
     audit = await owner_conn.fetchrow(
         "SELECT * FROM audit_log WHERE action = 'webhook.deactivated'"
     )
     assert audit["actor_kind"] == "system" and str(audit["target_id"]) == hook["id"]
+
+    [mail] = switched_off_mails(mailbox)
+    assert mail.to == org.owner_email
+    assert receiver.url in mail.body and "/integrations" in mail.body
+    assert "failed" in mail.body and hook["secret"] not in mail.body and "{" not in mail.body
 
     # Inactive: no new rows, pending ones are held, and a test is refused.
     await org.add_user("newbie")
     assert await rows(owner_conn, "person.created") == []
     await make_due(owner_conn)
     assert (await run_job(client))["retrying"] == 0
+    assert len(switched_off_mails(mailbox)) == 1
     r = await client.post(f"{HOOKS}/{hook['id']}/test", headers=org.owner_headers)
     assert r.status_code == 409 and err(r) == "webhook_inactive"
 
@@ -457,6 +491,67 @@ async def test_fifty_consecutive_failures_deactivate_and_a_success_resets(
         f"{HOOKS}/{hook['id']}", json={"active": True}, headers=org.owner_headers
     )
     assert r.json()["consecutive_failures"] == 0 and r.json()["disabled_reason"] is None
+    assert (await endpoint_row(owner_conn))["failing_since"] is None
+
+
+async def test_fifty_failures_alone_or_a_day_alone_do_not_deactivate(
+    org, client, owner_conn, receiver
+):
+    receiver.reply = lambda: (503, {}, b"")
+    hook = await make_hook(org, client, receiver.url, ["person.created"])
+    await owner_conn.execute(
+        "UPDATE webhook_endpoints SET consecutive_failures = 3, "
+        "failing_since = now() - interval '3 days'"
+    )
+    await ping(org, client, hook)
+    await run_job(client)
+    endpoint = await endpoint_row(owner_conn)
+    assert endpoint["active"] and endpoint["consecutive_failures"] == 4
+    # The streak's start is kept, not moved by later failures.
+    assert datetime.now(UTC) - endpoint["failing_since"] > timedelta(days=2)
+
+
+async def test_a_success_resets_the_count_and_the_streak(org, client, owner_conn, receiver):
+    hook = await make_hook(org, client, receiver.url, ["person.created"])
+    await owner_conn.execute(
+        "UPDATE webhook_endpoints SET consecutive_failures = 70, "
+        "failing_since = now() - interval '20 hours'"
+    )
+    await ping(org, client, hook)
+    assert (await run_job(client))["delivered"] == 1
+    endpoint = await endpoint_row(owner_conn)
+    assert endpoint["consecutive_failures"] == 0 and endpoint["failing_since"] is None
+    assert endpoint["active"]
+
+
+async def test_control_characters_in_a_response_are_stripped_and_counted(
+    org, client, owner_conn, receiver
+):
+    receiver.reply = lambda: (500, {}, b"bad\x00body\x01\x1b[0m\x7f \xff ok")
+    hook = await make_hook(org, client, receiver.url)
+    await ping(org, client, hook)
+    assert (await run_job(client))["retrying"] == 1
+    [row] = await rows(owner_conn)
+    assert row["attempts"] == 1 and row["last_status"] == 500
+    assert row["last_error"] == "HTTP 500: badbody[0m \ufffd ok"
+    assert (await endpoint_row(owner_conn))["consecutive_failures"] == 1
+
+
+async def test_an_unstorable_error_is_still_a_counted_attempt(
+    org, client, owner_conn, receiver, monkeypatch
+):
+    receiver.reply = lambda: (500, {}, b"nul\x00here")
+    monkeypatch.setattr(webhooks, "printable", lambda text: text)  # let the NUL reach the column
+    hook = await make_hook(org, client, receiver.url)
+    await ping(org, client, hook)
+    assert (await run_job(client))["retrying"] == 1
+    [row] = await rows(owner_conn)
+    assert row["attempts"] == 1 and row["status"] == "pending"
+    assert (
+        row["last_error"].startswith("unrecordable response (") and "nul" not in row["last_error"]
+    )
+    assert (await endpoint_row(owner_conn))["consecutive_failures"] == 1
+    assert (await run_job(client))["retrying"] == 0  # backed off, not re-sent at once
 
 
 async def test_a_crashed_claim_becomes_due_again(org, client, owner_conn, app):
@@ -895,6 +990,25 @@ async def test_one_endpoint_cannot_take_the_whole_batch(make_org, client, owner_
     assert claimed == []
 
 
+async def test_held_rows_are_never_candidates(make_org, client, owner_conn, app):
+    a, b = await make_org("Alpha"), await make_org("Beta")
+    live = await make_hook(a, client, "http://127.0.0.1:9/live")
+    paused = await make_hook(a, client, "http://127.0.0.1:9/paused")
+    suspended = await make_hook(b, client, "http://127.0.0.1:9/suspended")
+    r = await client.patch(
+        f"{HOOKS}/{paused['id']}", json={"active": False}, headers=a.owner_headers
+    )
+    assert r.status_code == 200
+    await owner_conn.execute("UPDATE organizations SET status = 'suspended' WHERE id = $1", b.id)
+    # The held rows are the oldest: if they were ranked they would crowd out the live one.
+    await due_rows(owner_conn, a, paused, 5, "old")
+    await due_rows(owner_conn, b, suspended, 5, "old")
+    await due_rows(owner_conn, a, live, 1, "new")
+    claimed = await job.claim(app.state.db, 1)
+    assert [str(r.endpoint_id) for r in claimed] == [live["id"]]
+    assert await job.claim(app.state.db, 10) == []
+
+
 async def test_a_slow_endpoint_does_not_hold_up_the_others(
     make_org, client, owner_conn, receiver, monkeypatch
 ):
@@ -1013,8 +1127,9 @@ async def test_an_endpoint_deleted_mid_flight_is_dropped_quietly(org, client, ow
     assert len(claimed) == 2
     r = await client.delete(f"{HOOKS}/{hook['id']}", headers=org.owner_headers)
     assert r.status_code == 204
-    assert await job._record(app.state.db, claimed[0], None, "timeout") is None
-    assert await job._record(app.state.db, claimed[1], 200, None) == "delivered"
+    kw = {"settings": app.state.settings, "outbox": Outbox()}
+    assert await job._record(app.state.db, claimed[0], None, "timeout", **kw) is None
+    assert await job._record(app.state.db, claimed[1], 200, None, **kw) == "delivered"
     assert await rows(owner_conn) == []
 
 

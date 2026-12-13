@@ -37,6 +37,14 @@ function hookStatus(h: Hook): { label: string; tone: Tone; note?: string } {
 
 const DELIVERY_TONE: Record<string, Tone> = { delivered: "success", failed: "danger", pending: "warn" };
 
+// The server's error already starts with "HTTP <status>" for a non-2xx answer: show the status once.
+function deliveryResult(d: Delivery): string {
+  if (d.last_status == null) return d.last_error ?? "Not tried yet";
+  const status = `HTTP ${d.last_status}`;
+  if (!d.last_error) return status;
+  return d.last_error.startsWith(status) ? d.last_error : `${status}: ${d.last_error}`;
+}
+
 function hookError(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === "webhook_limit_reached") return "Your organization already has 10 webhooks. Delete one before adding another.";
@@ -371,8 +379,7 @@ function DeliveriesDialog({ hook, onClose }: { hook: Hook; onClose: () => void }
                 </Td>
                 <Td>{d.attempts}</Td>
                 <Td className="text-xs text-muted">
-                  {d.last_status != null ? `HTTP ${d.last_status}` : d.last_error ?? "Not tried yet"}
-                  {d.last_status != null && d.last_error ? `: ${d.last_error}` : ""}
+                  {deliveryResult(d)}
                 </Td>
                 <Td className="text-muted whitespace-nowrap">
                   <span title={fmtDateTime(d.created_at)}>{timeAgo(d.created_at)}</span>

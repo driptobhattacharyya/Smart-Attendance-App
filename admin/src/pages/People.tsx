@@ -377,7 +377,7 @@ function InviteDialog({ offices, departments, onClose }: { offices: Office[]; de
           {(p) => <Input {...p} value={f.employee_code} onChange={(e) => set("employee_code", e.target.value)} maxLength={40} />}
         </Field>
         <Field label="HRMS ID (optional)" hint="The ID your HR or payroll system uses for this person." error={extError}>
-          {(p) => <Input {...p} value={f.external_id} onChange={(e) => set("external_id", e.target.value)} maxLength={80} />}
+          {(p) => <Input {...p} value={f.external_id} onChange={(e) => set("external_id", e.target.value)} maxLength={120} />}
         </Field>
         <Field label="Role" hint={ROLE_OPTIONS.find((r) => r.key === f.role_key)?.hint}>
           {(p) => <RoleSelect id={p.id} value={f.role_key} onChange={(v) => set("role_key", v)} />}
@@ -502,7 +502,7 @@ function EditDialog({
           {(p) => <Input {...p} value={f.employee_code} onChange={(e) => set("employee_code", e.target.value)} required maxLength={40} />}
         </Field>
         <Field label="HRMS ID" hint="The ID your HR or payroll system uses for this person." error={extError}>
-          {(p) => <Input {...p} value={f.external_id} onChange={(e) => set("external_id", e.target.value)} maxLength={80} />}
+          {(p) => <Input {...p} value={f.external_id} onChange={(e) => set("external_id", e.target.value)} maxLength={120} />}
         </Field>
         <Field label="Email" hint={user.status === "invited" ? "Fixing a typo? Save, then resend the invitation." : undefined}>
           {(p) => <Input {...p} type="email" value={f.email} onChange={(e) => set("email", e.target.value)} required />}

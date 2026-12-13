@@ -64,7 +64,8 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   principals with 403 `user_required`. The rule is enforced centrally (a dependency), and a test
   walks the route table to prove no user-only route accepts a key.
 - Routes are closed to keys by default. A route admits keys only when its guard is built with
-  `api_key=True`. The routes that do: `GET /org`; `GET, POST /people`; `PATCH /people/{id}`;
+  `api_key=True`. The routes that do: `GET /org`; `GET, POST /people`; `PUT /people/bulk`;
+  `PATCH /people/{id}`;
   `POST /people/{id}/disable|enable`; `POST /departments`; `PATCH, DELETE /departments/{id}`;
   `GET /reports/dashboard|timesheet|export.csv`. The live presence board (`/reports/presence`) is
   for signed-in users only.
@@ -107,7 +108,7 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
 }
 ```
 
-- At most 500 people per call. `external_id`, `name` and `email` are required per person; the rest
+- At most 200 people per call. `external_id`, `name` and `email` are required per person; the rest
   are optional, and an omitted optional field leaves the stored value unchanged on update.
 - Matching: by `external_id`; if none matches, by e-mail within the organization, which also
   stamps the `external_id` on that existing user (this is how a customer links people they created
@@ -127,6 +128,11 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   applies to every row (both the role being assigned and the role the person already holds).
 - New users are created in the `invited` state through the existing create path; invites are sent
   only when `send_invites` is true. The employee limit of the plan applies.
+- The call takes the shared payroll-period lock (section 4) before anything else, so it can never
+  deadlock with a lock move, and the organization row lock taken for the employee limit is
+  `FOR NO KEY UPDATE`, so check-ins and logins are not held up while it runs. Webhook subscribers
+  are looked up once per event type per call. Invites go out after the commit over one SMTP
+  connection.
 - Each person is applied in its own savepoint. The response is 200 with one result per input row,
   in input order: `{"external_id", "status": "created" | "updated" | "unchanged" | "error",
   "user_id", "error": {"code", "message"} | null}`. Calling it twice with the same body changes
@@ -177,7 +183,7 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
 
 - Tables: `webhook_endpoints` (`id`, `org_id`, `url`, `secret_enc` encrypted with the data key
   (AES-GCM, bound to the endpoint id), `events text[]`, `active`, `created_by`, `created_at`,
-  `disabled_reason`, `consecutive_failures`) and `webhook_deliveries` (`id`, `org_id`,
+  `disabled_reason`, `consecutive_failures`, `failing_since`) and `webhook_deliveries` (`id`, `org_id`,
   `endpoint_id`, `event_id`, `event_type`, `payload jsonb`, `status` pending | delivered | failed,
   `attempts`, `next_attempt_at`, `last_status`, `last_error`, `created_at`, `delivered_at`).
   Deleting an endpoint deletes its deliveries. The app role may insert deliveries but never change
@@ -208,10 +214,19 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   endpoint (so a slow receiver cannot starve the others), a 10 second timeout for the whole exchange
   and no redirects, and treats any 2xx as delivered. It stops claiming after 15 seconds and after 500 rows, so it ends
   inside the Lambda's 30 second timeout. Otherwise it retries with backoff (1m, 5m, 30m, 2h, 6h,
-  12h, 24h), so 8 attempts in all, and marks the row failed after the last attempt. An endpoint with
-  50 consecutive failed attempts is deactivated with a reason (audited as `webhook.deactivated`);
-  any success resets the count. Rows of an inactive endpoint or a suspended organization are held,
-  not sent. Only the response status and the first 200 characters of a non-2xx body are kept.
+  12h, 24h), so 8 attempts in all, and marks the row failed after the last attempt. The first
+  failure of a streak sets `failing_since`; any success clears it and resets the count. An endpoint
+  is deactivated only when it has at least 50 consecutive failed attempts *and* `failing_since` is
+  at least 24 hours old, so a short receiver outage during a burst never switches it off. A
+  deactivation stores a reason, is audited as `webhook.deactivated`, and sends one plain-text
+  e-mail to each active owner naming the URL, why it was switched off and where to turn it back
+  on (no payload, no secret). Rows of an inactive endpoint or a suspended organization are held,
+  not sent, and never even considered by the claim. Only the response status and the first 200
+  printable characters of a non-2xx body are kept (control characters are stripped); if recording
+  an attempt fails anyway, it is recorded again with the error class only, so it always counts.
+- Delivery order is not guaranteed: retries, backoff and parallel posts reorder events, and a
+  delivery can arrive more than once. Receivers must deduplicate on `X-Attendify-Delivery` and use
+  the envelope's `created_at` where order matters.
 - Signature: header `X-Attendify-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">`
   using the endpoint's secret (the `whsec_...` string as UTF-8 bytes), plus `X-Attendify-Event` and
   `X-Attendify-Delivery` (the delivery id, stable across retries, for the receiver's
@@ -232,15 +247,15 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   `rate_limited`), `GET /integrations/webhooks/{id}/deliveries`
   (recent attempts, paged, without payloads). The secret is generated by the server and shown once
   on creation. At most 10 endpoints per organization (409 `webhook_limit_reached`). Pausing sets
-  `disabled_reason` to `paused`; resuming clears it and the failure count.
+  `disabled_reason` to `paused`; resuming clears it, the failure count and `failing_since`.
 - The existing retention job removes delivered rows 30 days after delivery, and every other row
   (failed, or held for a paused endpoint or a suspended organization) 30 days after it was queued.
 
 ## 6. Admin console
 
-A new **Integrations** page (visible with `org.manage`): API keys (create with a permission
-picker, copy-once token, revoke), webhooks (create, pause, test, recent deliveries with status),
-and the payroll lock date. The People page shows and edits `external_id`.
+A new **Integrations** page (visible with `org.manage` or `policies.manage`): API keys (create
+with a permission picker, copy-once token, revoke) and webhooks (create, pause, test, recent
+deliveries with status), both shown only with `org.manage`, and the payroll lock date. The People page shows and edits `external_id`.
 
 ## Build order
 

@@ -127,7 +127,7 @@ export function App() {
                 <Route
                   path="integrations"
                   element={
-                    <Guard any={[P.orgManage]}>
+                    <Guard any={[P.orgManage, P.policiesManage]}>
                       <Integrations />
                     </Guard>
                   }

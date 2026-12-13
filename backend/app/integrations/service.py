@@ -177,6 +177,7 @@ async def update_webhook(ctx: Ctx, webhook_id: uuid.UUID, data: WebhookUpdate) -
         if endpoint.active:  # resumed by a person: a fresh start
             endpoint.disabled_reason = None
             endpoint.consecutive_failures = 0
+            endpoint.failing_since = None
         else:
             endpoint.disabled_reason = "paused"
     await ctx.db.flush()
