@@ -59,6 +59,7 @@ from .store import (
     get_user,
     local_date,
     lock_user,
+    locked_through,
     office_info,
     recompute_days,
     session_activity,
@@ -638,7 +639,12 @@ async def my_days(ctx: Ctx, start: date | None, end: date | None) -> MeOut:
         .scalars()
         .all()
     )
-    live_days = [r.day for r in rows if {"open", "missing_check_out"} & set(r.flags)]
+    lock = await locked_through(ctx.db, ctx.org_id)
+    live_days = [
+        r.day
+        for r in rows
+        if {"open", "missing_check_out"} & set(r.flags) and (lock is None or r.day > lock)
+    ]
     live = (
         await recompute_days(
             ctx.db,

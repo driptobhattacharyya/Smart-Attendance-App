@@ -88,7 +88,9 @@ async def create_request(ctx: Ctx, data: RequestCreate) -> RequestOut:
     elif data.kind == "wfh" and start < today:
         raise bad_request("past_wfh", "Work from home must be requested for today or later")
 
-    await assert_unlocked(ctx.db, start)  # the range starts the earliest, so this covers it
+    await assert_unlocked(
+        ctx.db, ctx.org_id, start
+    )  # the range starts the earliest, so this covers it
 
     # No two live requests of one kind may overlap (corrections: same day).
     clash = (
@@ -213,7 +215,9 @@ async def decide(ctx: Ctx, request_id: uuid.UUID, data: DecisionIn) -> RequestOu
     if row.status != "pending":
         raise conflict("request_not_pending", f"Request is already {row.status}")
     if data.action == "approve":
-        await assert_unlocked(ctx.db, row.start_date)  # rejecting changes nothing, so it is free
+        await assert_unlocked(
+            ctx.db, ctx.org_id, row.start_date
+        )  # rejecting changes nothing, so it is free
     before = snapshot(row)
     row.status = "approved" if data.action == "approve" else "rejected"
     row.decided_by = ctx.user_id
@@ -278,7 +282,7 @@ async def cancel(ctx: Ctx, request_id: uuid.UUID) -> RequestOut:
         was_approved and row.kind in ("leave", "wfh") and row.start_date >= today
     ):
         if was_approved:
-            await assert_unlocked(ctx.db, row.start_date)
+            await assert_unlocked(ctx.db, ctx.org_id, row.start_date)
         before = snapshot(row)
         row.status = "cancelled"
         await ctx.db.flush()

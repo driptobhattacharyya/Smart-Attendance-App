@@ -242,12 +242,13 @@ async def issue_invite(ctx: Ctx, user: User) -> None:
 
 
 def _integrity_conflict(exc: IntegrityError) -> AppError:
-    text = str(exc.orig)
-    if "users_email_key" in text:
+    # The driver's constraint name, never message text, which can quote user-supplied values.
+    name = getattr(getattr(exc.orig, "driver_exception", None), "constraint_name", None)
+    if name == "users_email_key":
         return conflict("email_taken", "A user with this email already exists")
-    if "users_org_external_id_key" in text:
+    if name == "users_org_external_id_key":
         return conflict("external_id_taken", "That external ID is already in use")
-    if "employee_code" in text:
+    if name == "users_org_id_employee_code_key":
         return conflict("employee_code_taken", "That employee code is already in use")
     return conflict("conflict", "The change conflicts with existing data")
 

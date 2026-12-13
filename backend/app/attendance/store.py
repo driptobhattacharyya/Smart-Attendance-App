@@ -28,7 +28,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ..core.errors import conflict
+from ..core.errors import bad_request, conflict
 from ..core.security import utcnow
 from ..people.models import User
 from ..places.models import Office
@@ -44,24 +44,43 @@ from .models import (
 )
 from .rules import EffectivePolicy, policies_for_org, policy_for_day
 
+MAX_LOCK_STEP_DAYS = 400
+
+
+async def lock_period(db: AsyncSession, org_id: uuid.UUID, *, exclusive: bool = False) -> None:
+    """Advisory lock on the organization's payroll lock date. Writers hold it shared from before
+    they read the date until commit; moving the date holds it exclusively. Order: this lock first,
+    then ``lock_user`` (which takes it itself), so two writers can never deadlock on the pair."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await db.execute(
+        text(f"SELECT {fn}(hashtextextended(CAST(:key AS text), 0))"),
+        {"key": f"attendance-lock:{org_id}"},
+    )
+
 
 async def lock_user(db: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    await lock_period(db, org_id)
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(CAST(:key AS text), 0))"),
         {"key": f"attendance:{org_id}:{user_id}"},
     )
 
 
-async def locked_through(db: AsyncSession) -> date | None:
+async def locked_through(db: AsyncSession, org_id: uuid.UUID) -> date | None:
     """The organization's payroll lock date: every attendance day on or before it is frozen."""
-    return (await db.execute(select(Organization.attendance_locked_through))).scalar_one()
+    return (
+        await db.execute(
+            select(Organization.attendance_locked_through).where(Organization.id == org_id)
+        )
+    ).scalar_one()
 
 
-async def assert_unlocked(db: AsyncSession, *days: date) -> None:
+async def assert_unlocked(db: AsyncSession, org_id: uuid.UUID, *days: date) -> None:
     """Refuse (409 ``period_locked``) a deliberate change to a day on or before the lock. Call it
     before appending any event. Automatic paths (check-out, heartbeat, expiry, jobs) do not call
     it: they still record events, and ``recompute_days`` leaves locked days' stored rows alone."""
-    lock = await locked_through(db)
+    await lock_period(db, org_id)
+    lock = await locked_through(db, org_id)
     if lock is not None and any(d <= lock for d in days):
         raise conflict(
             "period_locked",
@@ -303,7 +322,9 @@ async def recompute_days(
         last_at = {sid: at for sid, at in rows}
     leave = await approved_request_days(db, user.id, "leave", day_list[0], day_list[-1])
     today = local_date(now, info.timezone)
-    lock = await locked_through(db) if persist else None
+    if persist:
+        await lock_period(db, user.org_id)
+    lock = await locked_through(db, user.org_id) if persist else None
 
     results: dict[date, DayRecord] = {}
     for day in day_list:
@@ -422,6 +443,71 @@ async def compute_many(
             on_leave=day in leave.get(user.id, ()),
         )
     return out
+
+
+async def materialise_days(
+    db: AsyncSession, after: date | None, through: date, now: datetime
+) -> None:
+    """Store a row for every (user, day) in (``after``, ``through``] that should have one and has
+    none, so that once the lock covers those days no reader has to compute them live. Should
+    have one: users not merely ``invited``, from the day they were created to the day they were
+    disabled (local dates), plus any day they have events on. Existing rows are kept as they are:
+    they are what reports already showed. ``after`` None starts at the organization's earliest
+    event day or user creation. Called with the period lock held exclusively."""
+    users = list((await db.execute(select(User).where(User.status != "invited"))).scalars())
+    offices = {o.id: o for o in (await db.execute(select(Office))).scalars()}
+    zones = {u.id: office_info(offices.get(u.office_id)).timezone for u in users}
+    joined = {u.id: local_date(u.created_at, zones[u.id]) for u in users}
+    first_event = (await db.execute(select(func.min(AttendanceEvent.day)))).scalar_one()
+    first = (
+        after + timedelta(days=1)
+        if after is not None
+        else min([*joined.values(), *([first_event] if first_event else [])], default=through)
+    )
+    if first > through:
+        return
+    if (through - first).days + 1 > MAX_LOCK_STEP_DAYS:
+        raise bad_request(
+            "lock_step_too_large",
+            f"The lock can move at most {MAX_LOCK_STEP_DAYS} days at a time",
+            first=first.isoformat(),
+            latest_allowed=(first + timedelta(days=MAX_LOCK_STEP_DAYS - 1)).isoformat(),
+        )
+    stored = set(
+        (
+            await db.execute(
+                select(AttendanceDay.user_id, AttendanceDay.day).where(
+                    AttendanceDay.day.between(first, through)
+                )
+            )
+        ).all()
+    )
+    active = set(
+        (
+            await db.execute(
+                select(AttendanceEvent.user_id, AttendanceEvent.day)
+                .where(AttendanceEvent.day.between(first, through))
+                .distinct()
+            )
+        ).all()
+    )
+    policies = await policies_for_org(db)
+    span = [first + timedelta(days=i) for i in range((through - first).days + 1)]
+    for user in users:
+        left = (
+            local_date(user.disabled_at, zones[user.id])
+            if user.status == "disabled" and user.disabled_at
+            else through
+        )
+        days = [
+            d
+            for d in span
+            if (user.id, d) not in stored
+            and (joined[user.id] <= d <= left or (user.id, d) in active)
+        ]
+        if days:
+            office = offices.get(user.office_id) if user.office_id else None
+            await recompute_days(db, user, days, now=now, office=office, policies=policies)
 
 
 async def get_user(db: AsyncSession, user_id: uuid.UUID) -> User:

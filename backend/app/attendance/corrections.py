@@ -53,7 +53,7 @@ async def add_interval(ctx: Ctx, data: IntervalCorrectionIn) -> EventOut:
     await lock_user(ctx.db, ctx.org_id, user.id)
     office = await _office(ctx, user)
     day = local_date(data.start, office_info(office).timezone)
-    await assert_unlocked(ctx.db, day)
+    await assert_unlocked(ctx.db, ctx.org_id, day)
     event = await append_event(
         ctx.db,
         org_id=ctx.org_id,
@@ -97,7 +97,7 @@ async def void_event(ctx: Ctx, data: VoidEventIn) -> EventOut:
     ).scalar_one()
     if already:
         raise conflict("already_voided", "That event is already voided")
-    await assert_unlocked(ctx.db, target.day)
+    await assert_unlocked(ctx.db, ctx.org_id, target.day)
     office = await _office(ctx, user)
     event = await append_event(
         ctx.db,
