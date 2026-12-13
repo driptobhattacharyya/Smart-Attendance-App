@@ -10,8 +10,10 @@ from ...auth.deps import Ctx, CurrentCtx
 from ...auth.schemas import MessageOut, SessionOut
 from ...auth.service import list_sessions
 from ...core.pagination import Page
-from ...people import service
+from ...people import bulk, service
 from ...people.schemas import (
+    BulkPeopleIn,
+    BulkPeopleOut,
     DepartmentIn,
     DepartmentOut,
     MeOut,
@@ -81,6 +83,11 @@ async def list_people(
 @router.post("/people", response_model=UserOut, status_code=201)
 async def create_person(data: UserCreate, ctx: KeyManager):
     return await service.create_user(ctx, data)
+
+
+@router.put("/people/bulk", response_model=BulkPeopleOut)
+async def bulk_sync_people(data: BulkPeopleIn, ctx: KeyManager):
+    return BulkPeopleOut(results=await bulk.sync_people(ctx, data))
 
 
 @router.get("/people/{user_id}", response_model=UserOut)

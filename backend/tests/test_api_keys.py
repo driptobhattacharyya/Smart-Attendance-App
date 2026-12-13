@@ -25,6 +25,7 @@ KEY_ROUTES = {
     ("GET", "/api/v1/org"),
     ("GET", "/api/v1/people"),
     ("POST", "/api/v1/people"),
+    ("PUT", "/api/v1/people/bulk"),
     ("PATCH", "/api/v1/people/{user_id}"),
     ("POST", "/api/v1/people/{user_id}/disable"),
     ("POST", "/api/v1/people/{user_id}/enable"),

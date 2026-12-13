@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
 # Trimmed, never empty (a blank value is a validation error; null clears it on update).
 ExternalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -102,3 +102,47 @@ class DepartmentOut(BaseModel):
 
 
 UserStatus = Literal["active", "invited", "disabled"]
+
+
+class BulkPerson(BaseModel):
+    """One HRMS row. An omitted optional field leaves the stored value alone; null clears
+    phone, department, office and manager."""
+
+    external_id: ExternalId
+    name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
+    employee_code: str | None = Field(default=None, min_length=1, max_length=40)
+    phone: str | None = Field(default=None, max_length=40)
+    department: str | None = Field(default=None, min_length=1, max_length=120)
+    office: str | None = Field(default=None, min_length=1, max_length=120)
+    manager_external_id: ExternalId | None = None
+    role_key: str | None = Field(default=None, max_length=40)
+    active: bool | None = None
+
+
+class BulkPeopleIn(BaseModel):
+    send_invites: bool = False
+    people: list[BulkPerson] = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def _unique_external_ids(self) -> BulkPeopleIn:
+        ids = [p.external_id for p in self.people]
+        if len(set(ids)) != len(ids):
+            raise ValueError("external_id must be unique within one request")
+        return self
+
+
+class BulkError(BaseModel):
+    code: str
+    message: str
+
+
+class BulkResult(BaseModel):
+    external_id: str
+    status: Literal["created", "updated", "unchanged", "error"]
+    user_id: uuid.UUID | None = None
+    error: BulkError | None = None
+
+
+class BulkPeopleOut(BaseModel):
+    results: list[BulkResult]
