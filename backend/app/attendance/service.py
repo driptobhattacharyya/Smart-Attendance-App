@@ -57,6 +57,7 @@ from .store import (
     close_session,
     get_open_session,
     get_user,
+    has_day_row,
     local_date,
     lock_user,
     locked_through,
@@ -645,6 +646,18 @@ async def my_days(ctx: Ctx, start: date | None, end: date | None) -> MeOut:
         for r in rows
         if {"open", "missing_check_out"} & set(r.flags) and (lock is None or r.day > lock)
     ]
+    # Past unlocked days with no stored row are computed live (as in the timesheet), so a day
+    # reads the same before and after the lock stores it.
+    stored_days = {r.day for r in rows}
+    missing = [
+        d
+        for d in (start + timedelta(days=i) for i in range((end - start).days + 1))
+        if d not in stored_days
+        and d < env.today
+        and (lock is None or d > lock)
+        and has_day_row(env.user, d, env.tz)
+    ]
+    live_days += missing
     live = (
         await recompute_days(
             ctx.db,
@@ -659,6 +672,7 @@ async def my_days(ctx: Ctx, start: date | None, end: date | None) -> MeOut:
         else {}
     )
     days = [day_out(live[r.day]) if r.day in live else DayOut.model_validate(r) for r in rows]
+    days = sorted([*days, *(day_out(live[d]) for d in missing)], key=lambda d: d.day, reverse=True)
     totals = {
         "worked_minutes": sum(d.worked_minutes for d in days),
         "away_minutes": sum(d.away_minutes for d in days),

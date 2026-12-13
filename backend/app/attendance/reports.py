@@ -42,6 +42,7 @@ from .rules import policies_for_org, policy_for_day
 from .schemas import EventOut
 from .store import (
     compute_many,
+    has_day_row,
     local_date,
     locked_through,
     office_info,
@@ -470,7 +471,10 @@ async def day_detail(ctx: Ctx, user_id: uuid.UUID, day: date) -> dict[str, Any]:
     stored = _day_dict(row) if row else None
     lock = await locked_through(ctx.db, ctx.org_id)
     if lock is not None and day <= lock:
-        calculated = stored  # frozen: a locked day is never recomputed
+        # frozen: a locked day is never recomputed; same shape as a live result
+        calculated = {k: v for k, v in stored.items() if k != "computed_at"} if stored else None
+    elif row is None and not has_day_row(user, day, _tz(office)):
+        calculated = None  # outside the person's employment: no row, as once it is locked
     else:
         live = (await compute_many(ctx.db, [(user, office, day)], utcnow()))[(user.id, day)]
         calculated = _record_dict(live)
@@ -624,9 +628,15 @@ async def timesheet(
     missing = []
     for u in users:
         office = offices.get(u.office_id) if u.office_id else None
-        today = local_date(now, _tz(office))
+        tz = _tz(office)
+        today = local_date(now, tz)
         for d in days:
-            if (u.id, d) not in stored and d < today and (lock is None or d > lock):
+            if (
+                (u.id, d) not in stored
+                and d < today
+                and (lock is None or d > lock)
+                and has_day_row(u, d, tz)
+            ):
                 missing.append((u, office, d))
     filled = await compute_many(ctx.db, missing, now)
     rows = []
@@ -752,14 +762,16 @@ async def export_csv(
     lock = await locked_through(ctx.db, ctx.org_id)
     missing = []
     for u in users:
-        if u.status != "active":
-            continue
         office = offices.get(u.office_id) if u.office_id else None
-        today = local_date(now, _tz(office))
+        tz = _tz(office)
+        today = local_date(now, tz)
         missing.extend(
             (u, office, d)
             for d in days
-            if (u.id, d) not in stored and d < today and (lock is None or d > lock)
+            if (u.id, d) not in stored
+            and d < today
+            and (lock is None or d > lock)
+            and has_day_row(u, d, tz)
         )
     filled = await compute_many(ctx.db, missing, now)
     total = len(stored) + len(filled)

@@ -99,6 +99,18 @@ def local_date(instant: datetime, timezone: str) -> date:
     return instant.astimezone(ZoneInfo(timezone)).date()
 
 
+def has_day_row(user: User, day: date, timezone: str) -> bool:
+    """The one rule for which days a person has an attendance row when none is stored: from the
+    local day they were created through the local day they were disabled, inclusive. Invited
+    people have none. Lock materialisation and every live report use it, so a day reads the same
+    immediately before and after it is locked. ``timezone`` is the person's office timezone."""
+    if user.status == "invited" or day < local_date(user.created_at, timezone):
+        return False
+    if user.status == "disabled":
+        return user.disabled_at is not None and day <= local_date(user.disabled_at, timezone)
+    return True
+
+
 def to_engine_event(e: AttendanceEvent) -> Event:
     return Event(
         id=e.id,
@@ -446,23 +458,26 @@ async def compute_many(
 
 
 async def materialise_days(
-    db: AsyncSession, after: date | None, through: date, now: datetime
+    db: AsyncSession, org_id: uuid.UUID, after: date | None, through: date, now: datetime
 ) -> None:
-    """Store a row for every (user, day) in (``after``, ``through``] that should have one and has
-    none, so that once the lock covers those days no reader has to compute them live. Should
-    have one: users not merely ``invited``, from the day they were created to the day they were
-    disabled (local dates), plus any day they have events on. Existing rows are kept as they are:
-    they are what reports already showed. ``after`` None starts at the organization's earliest
-    event day or user creation. Called with the period lock held exclusively."""
-    users = list((await db.execute(select(User).where(User.status != "invited"))).scalars())
-    offices = {o.id: o for o in (await db.execute(select(Office))).scalars()}
+    """Store a row for every (user, day) in (``after``, ``through``] that ``has_day_row`` and has
+    none stored, so that once the lock covers those days no reader has to compute them live, and
+    each reads exactly as it did live. Existing rows are kept as they are: they are what reports
+    already showed. ``after`` None starts at the earliest user creation. Called with the period
+    lock held exclusively."""
+    users = list(
+        (
+            await db.execute(select(User).where(User.org_id == org_id, User.status != "invited"))
+        ).scalars()
+    )
+    offices = {
+        o.id: o for o in (await db.execute(select(Office).where(Office.org_id == org_id))).scalars()
+    }
     zones = {u.id: office_info(offices.get(u.office_id)).timezone for u in users}
-    joined = {u.id: local_date(u.created_at, zones[u.id]) for u in users}
-    first_event = (await db.execute(select(func.min(AttendanceEvent.day)))).scalar_one()
     first = (
         after + timedelta(days=1)
         if after is not None
-        else min([*joined.values(), *([first_event] if first_event else [])], default=through)
+        else min((local_date(u.created_at, zones[u.id]) for u in users), default=through)
     )
     if first > through:
         return
@@ -477,33 +492,16 @@ async def materialise_days(
         (
             await db.execute(
                 select(AttendanceDay.user_id, AttendanceDay.day).where(
-                    AttendanceDay.day.between(first, through)
+                    AttendanceDay.org_id == org_id, AttendanceDay.day.between(first, through)
                 )
-            )
-        ).all()
-    )
-    active = set(
-        (
-            await db.execute(
-                select(AttendanceEvent.user_id, AttendanceEvent.day)
-                .where(AttendanceEvent.day.between(first, through))
-                .distinct()
             )
         ).all()
     )
     policies = await policies_for_org(db)
     span = [first + timedelta(days=i) for i in range((through - first).days + 1)]
     for user in users:
-        left = (
-            local_date(user.disabled_at, zones[user.id])
-            if user.status == "disabled" and user.disabled_at
-            else through
-        )
         days = [
-            d
-            for d in span
-            if (user.id, d) not in stored
-            and (joined[user.id] <= d <= left or (user.id, d) in active)
+            d for d in span if (user.id, d) not in stored and has_day_row(user, d, zones[user.id])
         ]
         if days:
             office = offices.get(user.office_id) if user.office_id else None

@@ -56,9 +56,10 @@ async def test_duplicate_external_id_is_409_and_per_organization(org, make_org, 
     assert again["external_id"] == "HR-1"
 
 
-async def test_external_id_in_csv_and_timesheet(org, client):
+async def test_external_id_in_csv_and_timesheet(org, client, owner_conn):
     h = org.owner_headers
     await org.add_user("a", external_id="HR-77")
+    await owner_conn.execute("UPDATE users SET created_at = now() - interval '30 days'")
     past = datetime.now(UTC).date() - timedelta(days=3)
     r = await client.get(f"{API}/reports/export.csv?start={past}&end={past}", headers=h)
     lines = r.text.strip().splitlines()

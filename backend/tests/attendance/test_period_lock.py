@@ -13,10 +13,17 @@ from .helpers import API, assign_office, check_in, check_out, heartbeat, make_of
 from .test_requests_reports import CORR, decide, submit
 
 pytestmark = pytest.mark.asyncio
-TODAY = datetime.now(UTC).date()  # the test office is UTC
-LOCKED = TODAY - timedelta(days=5)  # frozen when the lock is TODAY - 3
-OPEN = TODAY - timedelta(days=1)
 JOB = {"X-Internal-Job-Secret": "job-secret-for-tests"}
+
+
+def today() -> date:
+    """Today in UTC (the test office's timezone), read when a test runs. The latest lockable day
+    is before today in UTC-12, i.e. ``today() - 2`` at any hour."""
+    return datetime.now(UTC).date()
+
+
+def days_ago(n: int) -> date:
+    return today() - timedelta(days=n)
 
 
 @pytest.fixture
@@ -51,6 +58,7 @@ async def add_interval(client, world, day: date, key="emp2", who="admin"):
 
 
 async def test_set_move_back_and_clear_the_lock_with_audit(world, client):
+    TODAY = today()
     first = await set_lock(client, world, TODAY - timedelta(days=3))
     assert first.status_code == 200
     assert first.json()["attendance_locked_through"] == str(TODAY - timedelta(days=3))
@@ -70,35 +78,37 @@ async def test_set_move_back_and_clear_the_lock_with_audit(world, client):
 
 
 async def test_lock_must_be_before_today_in_every_timezone(world, client):
-    r = await set_lock(client, world, TODAY + timedelta(days=2))
+    r = await set_lock(client, world, today() + timedelta(days=2))
     assert r.status_code == 400 and err(r) == "lock_in_future"
-    r = await set_lock(client, world, TODAY)  # today is still in progress
+    r = await set_lock(client, world, today())  # today is still in progress
     assert r.status_code == 400 and err(r) == "lock_in_future"
-    assert (await set_lock(client, world, TODAY - timedelta(days=1))).status_code == 200
-    # Offices far ahead and far behind: the one furthest behind decides.
+    # The day must be over in UTC-12, the last timezone on Earth, whatever the offices are: an
+    # office added later far behind UTC (Pago Pago, UTC-11) must not find its today locked.
     await make_office(client, world, name="Ahead", timezone="Pacific/Kiritimati")
-    await make_office(client, world, name="Behind", timezone="Pacific/Pago_Pago")
-    behind = datetime.now(ZoneInfo("Pacific/Pago_Pago")).date()
-    r = await set_lock(client, world, behind)
+    behind_all = datetime.now(ZoneInfo("Etc/GMT+12")).date()
+    r = await set_lock(client, world, behind_all)
     assert r.status_code == 400 and err(r) == "lock_in_future"
-    assert r.json()["error"]["details"]["latest_allowed"] == str(behind - timedelta(days=1))
-    assert (await set_lock(client, world, behind - timedelta(days=1))).status_code == 200
+    assert r.json()["error"]["details"]["latest_allowed"] == str(behind_all - timedelta(days=1))
+    assert (await set_lock(client, world, behind_all - timedelta(days=1))).status_code == 200
+    await make_office(client, world, name="Behind", timezone="Pacific/Pago_Pago")
+    assert datetime.now(ZoneInfo("Pacific/Pago_Pago")).date() > behind_all - timedelta(days=1)
 
 
 async def test_an_open_session_on_a_day_to_lock_blocks_the_lock(world, client, clock):
-    clock.advance(days=-1)
-    assert (await check_in(client, world, "emp1")).status_code == 201  # yesterday, still open
-    clock.advance(days=1)
-    r = await set_lock(client, world, TODAY - timedelta(days=1))
+    clock.advance(days=-2)
+    assert (await check_in(client, world, "emp1")).status_code == 201  # 2 days ago, still open
+    clock.advance(days=2)
+    r = await set_lock(client, world, days_ago(2))
     assert r.status_code == 409 and err(r) == "open_sessions"
     assert r.json()["error"]["details"]["count"] == 1
     # a lock that stops before the session's day is fine; once it is closed, so is the rest
-    assert (await set_lock(client, world, TODAY - timedelta(days=2))).status_code == 200
+    assert (await set_lock(client, world, days_ago(3))).status_code == 200
     assert (await check_out(client, world, "emp1")).status_code == 200
-    assert (await set_lock(client, world, TODAY - timedelta(days=1))).status_code == 200
+    assert (await set_lock(client, world, days_ago(2))).status_code == 200
 
 
 async def test_corrections_and_voids_on_a_locked_day_are_refused(world, client, owner_conn):
+    TODAY, LOCKED, OPEN = today(), days_ago(5), days_ago(1)
     kept = await add_interval(client, world, LOCKED)  # event exists before the lock
     assert kept.status_code == 201
     open_event = await add_interval(client, world, OPEN)
@@ -128,6 +138,7 @@ async def test_corrections_and_voids_on_a_locked_day_are_refused(world, client, 
 
 async def test_requests_for_a_locked_day(world, client, owner_conn):
     # a correction request filed before the lock, approved after it, is refused; rejecting is not
+    TODAY, LOCKED, OPEN = today(), days_ago(5), days_ago(1)
     pending = (await submit(client, world, "emp1", start_date=str(LOCKED), **CORR)).json()["id"]
     pending2 = (await submit(client, world, "emp2", start_date=str(OPEN), **CORR)).json()["id"]
     leave = (
@@ -168,6 +179,7 @@ async def test_requests_for_a_locked_day(world, client, owner_conn):
 
 
 async def test_wfh_approval_and_leave_cancel_for_a_locked_day(world, client, owner_conn):
+    TODAY = today()
     await client.patch(f"{API}/org", json={"modules": {"wfh": True}}, headers=world.owner_headers)
     wfh = (
         await submit(client, world, "emp1", kind="wfh", start_date=str(TODAY), reason="plumber")
@@ -186,19 +198,20 @@ async def test_wfh_approval_and_leave_cancel_for_a_locked_day(world, client, own
     assert (await decide(client, world, "lead", leave)).status_code == 200
     # Both were filed for a day that has since passed (only a past day can be locked).
     await owner_conn.execute(
-        "UPDATE requests SET start_date = start_date - 1, end_date = end_date - 1"
+        "UPDATE requests SET start_date = start_date - 2, end_date = end_date - 2"
     )
-    await set_lock(client, world, TODAY - timedelta(days=1))
+    assert (await set_lock(client, world, TODAY - timedelta(days=2))).status_code == 200
     r = await decide(client, world, "lead", wfh)
     assert r.status_code == 409 and err(r) == "period_locked"
     cancel = await client.post(f"{API}/requests/{leave}/cancel", headers=world.headers["emp2"])
     assert cancel.status_code == 409  # a past approved leave was never cancellable
     # moving the lock back frees the approval
-    await set_lock(client, world, TODAY - timedelta(days=2))
+    await set_lock(client, world, TODAY - timedelta(days=3))
     assert (await decide(client, world, "lead", wfh)).status_code == 200
 
 
 async def test_recompute_job_leaves_locked_days_alone(world, client, owner_conn):
+    TODAY, LOCKED, OPEN = today(), days_ago(5), days_ago(1)
     for day in (LOCKED, OPEN):
         assert (await add_interval(client, world, day)).status_code == 201
     await set_lock(client, world, TODAY - timedelta(days=3))
@@ -244,7 +257,7 @@ async def test_automatic_and_manual_check_out_close_the_session_but_not_the_lock
     await check_in(client, world, "emp2")
     # The API refuses this lock (open sessions, today not over); set it directly to prove the
     # automatic paths still never store a locked day.
-    await owner_conn.execute("UPDATE organizations SET attendance_locked_through = $1", TODAY)
+    await owner_conn.execute("UPDATE organizations SET attendance_locked_through = $1", today())
     sql = "SELECT computed_at, flags FROM attendance_days WHERE user_id = $1::uuid"
     before = {k: await owner_conn.fetchrow(sql, world.users[k]["id"]) for k in ("emp1", "emp2")}
     assert (await check_out(client, world, "emp2")).status_code == 200
@@ -278,7 +291,8 @@ async def export_rows(client, world, day: date) -> dict[str, list[str]]:
 
 
 async def test_a_locked_absence_is_stored_and_frozen_in_every_read(world, client, owner_conn):
-    lock = TODAY - timedelta(days=1)
+    TODAY = today()
+    lock = TODAY - timedelta(days=2)
     day = lock
     while day.weekday() >= 5:  # a working day under the default weekly off
         day -= timedelta(days=1)
@@ -288,7 +302,8 @@ async def test_a_locked_absence_is_stored_and_frozen_in_every_read(world, client
         "UPDATE users SET created_at = now() - interval '20 days' WHERE id = $1::uuid", emp1
     )
     before = await export_rows(client, world, day)
-    assert before["Emp1"]["status"] == "absent" and before["Emp2"]["status"] == "absent"
+    assert before["Emp1"]["status"] == "absent"
+    assert "Emp2" not in before  # a day before someone existed has no row, locked or not
 
     assert (await set_lock(client, world, lock)).status_code == 200
     stored = await owner_conn.fetch(
@@ -296,14 +311,15 @@ async def test_a_locked_absence_is_stored_and_frozen_in_every_read(world, client
     )
     assert {(str(r["user_id"]), r["status"]) for r in stored} == {(emp1, "absent")}
 
-    # a policy taking effect on a locked day is refused; a later one cannot reach back
+    # a policy taking effect on a locked day is refused (here as back-dated: a lock is always
+    # before yesterday; the race test covers period_locked); a later one cannot reach back
     policy = {"rules": {"holidays": [str(day), str(lock)]}}
     r = await client.post(
         f"{API}/attendance/policies",
         json={"effective_from": str(lock), **policy},
         headers=world.headers["admin"],
     )
-    assert r.status_code == 409 and err(r) == "period_locked"
+    assert r.status_code == 400 and err(r) == "policy_in_past"
     r = await client.post(
         f"{API}/attendance/policies",
         json={"effective_from": str(TODAY), **policy},
@@ -337,7 +353,7 @@ async def test_a_locked_absence_is_stored_and_frozen_in_every_read(world, client
 
     after = await export_rows(client, world, day)
     assert after["Emp1"]["status"] == "absent" and after["Emp1"]["worked_minutes"] == "0"
-    assert "Emp2" not in after  # no stored row: nothing is computed live for a locked day
+    assert "Emp2" not in after  # still no row, though an event arrived for the locked day
     sheet = (
         await client.get(
             f"{API}/reports/timesheet?start={day}&end={day}", headers=world.headers["admin"]
@@ -349,14 +365,81 @@ async def test_a_locked_absence_is_stored_and_frozen_in_every_read(world, client
         await client.get(f"{API}/reports/people/{emp1}/days/{day}", headers=world.headers["admin"])
     ).json()
     assert detail["stored"]["status"] == "absent"
-    assert detail["calculated"] == detail["stored"]
+    assert detail["calculated"] == {k: v for k, v in detail["stored"].items() if k != "computed_at"}
     assert len(detail["events"]) == 1  # the raw log still shows the late event
 
 
+async def test_every_read_is_identical_immediately_before_and_after_locking(
+    world, client, owner_conn
+):
+    lock = days_ago(2)
+    first = lock - timedelta(days=9)
+    mid = first + timedelta(days=4)
+    noon = datetime.combine(mid, datetime.min.time(), UTC) + timedelta(hours=12)
+    emp1, emp2, gone = (world.users[k]["id"] for k in ("emp1", "emp2", "outsider"))
+    # emp1 employed throughout (with one worked day), emp2 created mid-range, outsider disabled
+    # mid-range; everyone else was created today, after the range.
+    for uid, created in (
+        (emp1, noon - timedelta(days=30)),
+        (emp2, noon),
+        (gone, noon - timedelta(days=30)),
+    ):
+        await owner_conn.execute(
+            "UPDATE users SET created_at = $2 WHERE id = $1::uuid", uid, created
+        )
+    await owner_conn.execute(
+        "UPDATE users SET status = 'disabled', disabled_at = $2 WHERE id = $1::uuid", gone, noon
+    )
+    assert (
+        await add_interval(client, world, first + timedelta(days=1), key="emp1")
+    ).status_code == 201
+    query = f"start={first}&end={lock}"
+
+    async def reads():
+        sheet = await client.get(f"{API}/reports/timesheet?{query}", headers=world.headers["admin"])
+        export = await client.get(
+            f"{API}/reports/export.csv?{query}", headers=world.headers["admin"]
+        )
+        me = await client.get(f"{API}/attendance/me?{query}", headers=world.headers["emp2"])
+        details = [
+            (
+                await client.get(
+                    f"{API}/reports/people/{uid}/days/{d}", headers=world.headers["admin"]
+                )
+            ).json()["calculated"]
+            for uid in (emp2, gone)
+            for d in (mid - timedelta(days=1), mid, mid + timedelta(days=1))
+        ]
+        for r in (sheet, export, me):
+            assert r.status_code == 200, r.text
+        return sheet.json(), export.text, me.json(), details
+
+    before = await reads()
+    assert (await set_lock(client, world, lock)).status_code == 200
+    after = await reads()
+    assert after[0] == before[0]
+    assert after[1] == before[1]  # byte for byte
+    assert after[2] == before[2]
+    assert after[3] == before[3]
+
+    # and the rule is the one intended: rows from creation through disabling, inclusive
+    names = [line.split(",")[1] for line in after[1].strip().splitlines()[1:]]
+    assert names.count("Emp1") == 10
+    assert names.count("Emp2") == 10 - 4  # from mid
+    assert names.count("Outsider") == 4 + 1  # through mid
+    assert [d["day"] for d in after[2]["days"]][-1] == str(mid)
+    assert [c is None for c in after[3]] == [True, False, False, False, False, True]
+    stored = await owner_conn.fetch(
+        "SELECT user_id, count(*) AS n FROM attendance_days WHERE day >= $1 GROUP BY user_id",
+        first,
+    )
+    assert {str(r["user_id"]): r["n"] for r in stored} == {emp1: 10, emp2: 6, gone: 5}
+
+
 async def test_my_days_shows_the_frozen_row_of_a_locked_open_day(world, client, owner_conn):
-    day = TODAY - timedelta(days=2)
+    day = days_ago(3)
     assert (await add_interval(client, world, day)).status_code == 201
-    assert (await set_lock(client, world, TODAY - timedelta(days=1))).status_code == 200
+    assert (await set_lock(client, world, days_ago(2))).status_code == 200
     await owner_conn.execute(
         "UPDATE attendance_days SET worked_minutes = 123, flags = '[\"missing_check_out\"]' "
         "WHERE day = $1",
@@ -371,7 +454,7 @@ async def test_my_days_shows_the_frozen_row_of_a_locked_open_day(world, client, 
 
 
 async def test_export_times_use_the_office_the_row_was_computed_for(world, client):
-    day = TODAY - timedelta(days=2)
+    day = days_ago(2)
     assert (await add_interval(client, world, day)).status_code == 201  # 09:00-17:00 UTC
     kolkata = await make_office(client, world, name="Pune", timezone="Asia/Kolkata")
     await assign_office(client, world, "emp2", kolkata)
@@ -383,22 +466,46 @@ async def test_read_the_lock(world, client):
     url = f"{API}/orgs/current/attendance-lock"
     r = await client.get(url, headers=world.headers["admin"])  # policies.manage
     assert r.status_code == 200 and r.json() == {"locked_through": None}
-    await set_lock(client, world, TODAY - timedelta(days=4))
+    await set_lock(client, world, days_ago(4))
     r = await client.get(url, headers=world.headers["boss"])  # reports.export only
-    assert r.status_code == 200 and r.json() == {"locked_through": str(TODAY - timedelta(days=4))}
+    assert r.status_code == 200 and r.json() == {"locked_through": str(days_ago(4))}
     assert (await client.get(url, headers=world.headers["emp1"])).status_code == 403
 
 
-async def test_a_writer_waits_for_a_lock_move_then_sees_it(world, client, owner_conn):
+async def wait_until_blocked(owner_conn, task) -> None:
+    """Return once some backend waits on an advisory lock; fail if ``task`` finishes first."""
+    sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+    for _ in range(400):
+        assert not task.done(), f"did not wait for the period lock: {task.result().text}"
+        if await owner_conn.fetchval(sql):
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("never waited for the period lock")
+
+
+async def submit_request(client, world, day: date):
+    return await submit(client, world, "emp1", start_date=str(day), **CORR)
+
+
+async def create_policy(client, world, day: date):
+    return await client.post(
+        f"{API}/attendance/policies",
+        json={"effective_from": str(day), "rules": {"holidays": []}},
+        headers=world.headers["admin"],
+    )
+
+
+@pytest.mark.parametrize("write", [add_interval, submit_request, create_policy])
+async def test_a_writer_waits_for_a_lock_move_then_sees_it(world, client, owner_conn, write):
+    OPEN = days_ago(1)
     async with owner_conn.transaction():
         # what set_attendance_lock holds while it materialises and moves the date
         await owner_conn.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             f"attendance-lock:{world.id}",
         )
-        writer = asyncio.create_task(add_interval(client, world, OPEN))
-        await asyncio.sleep(1)
-        assert not writer.done()  # blocked before it read the lock date
+        writer = asyncio.create_task(write(client, world, OPEN))
+        await wait_until_blocked(owner_conn, writer)  # blocked before it read the lock date
         await owner_conn.execute("UPDATE organizations SET attendance_locked_through = $1", OPEN)
     r = await asyncio.wait_for(writer, 10)
     assert r.status_code == 409 and err(r) == "period_locked"

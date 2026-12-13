@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..attendance.store import lock_period, materialise_days, open_session_query
@@ -17,8 +17,10 @@ from ..auth.deps import Ctx
 from ..core.errors import AppError, bad_request, conflict
 from ..core.security import utcnow
 from ..people.models import User
-from ..places.models import Office
 from .models import Organization
+
+# UTC-12 (POSIX sign is inverted): the last place on Earth where a date ends.
+LAST_TIMEZONE = ZoneInfo("Etc/GMT+12")
 
 DEFAULT_MODULES: dict[str, bool] = {
     "geofence": True,
@@ -104,21 +106,15 @@ async def set_attendance_lock(ctx: Ctx, locked_through: date | None) -> Organiza
     # Exclusive: no writer that read the old date is still running, none starts until commit.
     await lock_period(ctx.db, org.id, exclusive=True)
     before = await current_lock(ctx.db, org.id)
+    now = utcnow()
     if locked_through is not None:
-        # A locked day must be over everywhere: before today in every office timezone, and in UTC
-        # too when someone has no office (they are counted in UTC).
-        zones = set((await ctx.db.execute(select(Office.timezone))).scalars())
-        homeless = (
-            await ctx.db.execute(select(exists().where(User.office_id.is_(None))))
-        ).scalar_one()
-        if homeless or not zones:
-            zones.add("UTC")
-        now = utcnow()
-        today = min(now.astimezone(ZoneInfo(z)).date() for z in zones)
+        # A locked day must be over everywhere on Earth, not only in today's offices: an office
+        # added or re-zoned later, or a person moved, must never find their today locked.
+        today = now.astimezone(LAST_TIMEZONE).date()
         if locked_through >= today:
             raise bad_request(
                 "lock_in_future",
-                "The lock date must be before today in every office timezone",
+                "The lock date must be before today in every timezone (UTC-12)",
                 latest_allowed=(today - timedelta(days=1)).isoformat(),
             )
     if locked_through is not None and (before is None or locked_through > before):
@@ -135,7 +131,7 @@ async def set_attendance_lock(ctx: Ctx, locked_through: date | None) -> Organiza
                 count=still_open,
             )
         # recompute_days never stores a locked day, so rows are stored before the date moves.
-        await materialise_days(ctx.db, before, locked_through, now)
+        await materialise_days(ctx.db, org.id, before, locked_through, now)
     if before != locked_through:
         await ctx.db.execute(
             update(Organization)
