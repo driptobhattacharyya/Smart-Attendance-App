@@ -484,7 +484,8 @@ async def test_day_and_session_detail(world, client):
     ).status_code == 404
 
 
-async def test_timesheet(world, client):
+async def test_timesheet(world, client, owner_conn):
+    await owner_conn.execute("UPDATE users SET created_at = now() - interval '30 days'")
     await check_in(client, world, "emp1")
     start, end = TODAY - timedelta(days=6), TODAY
     r = await client.get(
@@ -570,7 +571,8 @@ async def test_csv_export_is_formula_safe_and_local_time(world, client, owner_co
     assert "Direct" not in lead.text
 
 
-async def test_csv_export_lists_absent_days_but_not_days_still_to_come(world, client):
+async def test_csv_export_lists_absent_days_but_not_days_still_to_come(world, client, owner_conn):
+    await owner_conn.execute("UPDATE users SET created_at = now() - interval '30 days'")
     past = TODAY - timedelta(days=3)
     while past.weekday() >= 5:
         past -= timedelta(days=1)

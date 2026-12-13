@@ -220,10 +220,11 @@ async def test_a_suspended_organization_refuses_its_keys(org, client, owner_conn
     assert r.status_code == 403 and error_code(r) == "org_suspended"
 
 
-async def test_a_key_sees_only_its_own_organization(make_org, client):
+async def test_a_key_sees_only_its_own_organization(make_org, client, owner_conn):
     a, b = await make_org("Alpha"), await make_org("Beta")
     amy = await a.add_user("amy", external_id="HR-1")
     bob = await b.add_user("bob", external_id="HR-1")
+    await owner_conn.execute("UPDATE users SET created_at = now() - interval '30 days'")
     key = await make_key(a, client)
     h = auth(key)
 

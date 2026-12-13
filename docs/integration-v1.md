@@ -132,14 +132,19 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
 - `organizations.attendance_locked_through date NULL`. Every attendance day on or before this date
   is frozen.
 - `PUT /orgs/current/attendance-lock` with `{"locked_through": "2026-11-30" | null}`, permission
-  `policies.manage`, user principals only. The date must be strictly before today in every office
-  timezone (and in UTC when the organization has no office or has people without one); otherwise
-  400 `lock_in_future` with `latest_allowed`. A session still open on a day the lock would cover
+  `policies.manage`, user principals only. The date must be strictly before today in `Etc/GMT+12`
+  (UTC−12, the last place on Earth for a date to end), whatever the offices, so an office added or
+  re-zoned later, or a person moved, never finds their today locked; otherwise 400 `lock_in_future`
+  with `latest_allowed`. A session still open on a day the lock would cover
   is 409 `open_sessions`. Moving the lock backwards or clearing it is allowed and audited as
   `attendance.lock_moved` with before and after.
 - Moving the lock forward stores the day row of every person for every newly locked day, so the
   numbers payroll read can never be recomputed differently later. Reports never compute a locked
   day live; they read the stored row.
+- A person has a row for every day from the day they were created through the day they were
+  disabled (inclusive, in their office's timezone) and none outside that, unless one is stored
+  from their events. The lock move and every report (timesheet, CSV, day detail, my days) apply
+  this one rule, so a day reads the same immediately before and after it is locked.
 - Writers of attendance data take a shared advisory lock on the organization and the lock move
   takes it exclusively, so a write cannot slip in between the check and the move.
 - A policy whose `effective_from` falls on or before the lock is refused with 409 `period_locked`.
