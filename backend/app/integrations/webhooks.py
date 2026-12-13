@@ -15,7 +15,7 @@ import json
 import socket
 import ssl
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -46,6 +46,7 @@ EVENT_TYPES = (
 )
 PING = "ping"
 TIMEOUT_SECONDS = 10
+RESOLVE_TIMEOUT_SECONDS = 5  # save-time lookup, so a slow DNS server cannot stall the request
 MAX_RESPONSE_BYTES = 4096
 MAX_ERROR_CHARS = 200
 USER_AGENT = "Attendify-Webhooks/1"
@@ -343,9 +344,12 @@ async def validate_url(url: str, settings: Settings) -> str:
     if strict and scheme != "https":
         raise _invalid("The URL must use https")
     try:
-        await vetted_address(url, strict)
+        async with asyncio.timeout(RESOLVE_TIMEOUT_SECONDS):
+            await vetted_address(url, strict)
     except BlockedAddress as exc:
         raise _invalid("The URL's host must resolve only to public addresses") from exc
+    except TimeoutError as exc:
+        raise _invalid("The URL's host did not resolve in time") from exc
     except OSError as exc:
         if strict:
             raise _invalid("The URL's host does not resolve") from exc
@@ -360,15 +364,30 @@ def tls_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+async def read_capped(chunks: AsyncIterator[bytes], limit: int = MAX_RESPONSE_BYTES) -> bytes:
+    """At most ``limit`` bytes of a response body; the rest is never read."""
+    received = b""
+    async for chunk in chunks:
+        received += chunk
+        if len(received) >= limit:
+            break
+    return received[:limit]
+
+
 async def send(
-    url: str, body: bytes, headers: dict[str, str], *, strict: bool
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    *,
+    strict: bool,
+    timeout: float = TIMEOUT_SECONDS,
 ) -> tuple[int | None, str | None]:
     """POST ``body`` once; ``(status, error)``. Connects to the address vetted here, never to a
     second resolution of the name (DNS rebinding), while the Host header, TLS SNI and certificate
     check still use the hostname. No redirects, no proxies, 10 s for the whole exchange, and at
     most a few KB of the response are read."""
     try:
-        async with asyncio.timeout(TIMEOUT_SECONDS):
+        async with asyncio.timeout(timeout):
             address = await vetted_address(url, strict)
             target = httpx.URL(url)
             extensions = {"sni_hostname": target.host} if target.scheme == "https" else {}
@@ -382,7 +401,7 @@ async def send(
                 verify=tls_context(),
                 follow_redirects=False,
                 trust_env=False,
-                timeout=TIMEOUT_SECONDS,
+                timeout=timeout,
             ) as client:
                 async with client.stream(
                     "POST",
@@ -393,12 +412,8 @@ async def send(
                 ) as response:
                     if 200 <= response.status_code < 300:
                         return response.status_code, None
-                    received = b""
-                    async for chunk in response.aiter_raw():
-                        received += chunk
-                        if len(received) >= MAX_RESPONSE_BYTES:
-                            break
-                    text = received[:MAX_RESPONSE_BYTES].decode("utf-8", "replace").strip()
+                    received = await read_capped(response.aiter_raw())
+                    text = received.decode("utf-8", "replace").strip()
                     error = f"HTTP {response.status_code}" + (f": {text}" if text else "")
                     return response.status_code, error[:MAX_ERROR_CHARS]
     except BlockedAddress as exc:

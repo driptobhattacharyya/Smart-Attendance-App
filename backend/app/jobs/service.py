@@ -79,8 +79,8 @@ async def close_stale_sessions(database: Database) -> dict[str, Any]:
 
 async def retention(database: Database, settings: Settings) -> dict[str, Any]:
     """Section 9: drop presence samples and coordinates older than the org's retention window.
-    Daily totals (``attendance_days``) and the event skeleton are kept. Delivered webhook rows
-    go after 30 days."""
+    Daily totals (``attendance_days``) and the event skeleton are kept. Webhook deliveries go
+    30 days after delivery, or 30 days after they were queued if never delivered."""
     now = utcnow()
     totals = {
         "samples_deleted": 0,
@@ -124,14 +124,24 @@ async def retention(database: Database, settings: Settings) -> dict[str, Any]:
             totals["samples_deleted"] += samples.rowcount or 0
             totals["events_stripped"] += stripped.rowcount or 0
             totals["challenges_deleted"] += challenges.rowcount or 0
-            deliveries = await s.execute(
+            delivered = await s.execute(
                 delete(WebhookDelivery).where(
                     WebhookDelivery.org_id == org_id,
                     WebhookDelivery.status == "delivered",
                     WebhookDelivery.delivered_at < now - WEBHOOK_RETENTION,
                 )
             )
-            totals["webhook_deliveries_deleted"] += deliveries.rowcount or 0
+            # Failed rows, and rows held for a paused endpoint, carry personal data too.
+            undelivered = await s.execute(
+                delete(WebhookDelivery).where(
+                    WebhookDelivery.org_id == org_id,
+                    WebhookDelivery.status != "delivered",
+                    WebhookDelivery.created_at < now - WEBHOOK_RETENTION,
+                )
+            )
+            totals["webhook_deliveries_deleted"] += (delivered.rowcount or 0) + (
+                undelivered.rowcount or 0
+            )
             totals["keys_deleted"] += await purge_expired(s)
     return totals
 

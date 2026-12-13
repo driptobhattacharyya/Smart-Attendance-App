@@ -4,6 +4,7 @@ guards, tenant isolation and retention."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -12,6 +13,7 @@ import ssl
 import threading
 import time
 import uuid
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -739,37 +741,32 @@ async def test_events_never_cross_organizations(make_org, client, owner_conn, re
     assert [h["id"] for h in listed] == [hook_b["id"]]
 
 
-async def test_retention_removes_delivered_rows_older_than_30_days(org, client, owner_conn):
+async def test_retention_removes_rows_older_than_30_days(org, client, owner_conn):
     hook = await make_hook(org, client, "http://127.0.0.1:9/a")
-    for _ in range(4):
+    for _ in range(5):
         await ping(org, client, hook)
     ids = [r["id"] for r in await rows(owner_conn)]
-    await owner_conn.execute(
-        "UPDATE webhook_deliveries SET status = 'delivered', delivered_at = now() - interval '31 days' "
-        "WHERE id = $1",
-        ids[0],
-    )
-    await owner_conn.execute(
-        "UPDATE webhook_deliveries SET status = 'delivered', delivered_at = now() - interval '29 days' "
-        "WHERE id = $1",
-        ids[1],
-    )
-    await owner_conn.execute(
-        "UPDATE webhook_deliveries SET status = 'failed', created_at = now() - interval '40 days' "
-        "WHERE id = $1",
-        ids[2],
-    )
+    changes = [
+        "status = 'delivered', delivered_at = now() - interval '31 days'",  # removed
+        "status = 'delivered', delivered_at = now() - interval '29 days'",  # kept
+        "status = 'failed', created_at = now() - interval '31 days'",  # removed
+        "created_at = now() - interval '31 days'",  # pending, held (paused endpoint): removed
+        "created_at = now() - interval '29 days'",  # pending: kept
+    ]
+    for row_id, change in zip(ids, changes, strict=True):
+        await owner_conn.execute(f"UPDATE webhook_deliveries SET {change} WHERE id = $1", row_id)
     r = await client.post(f"{API}/internal/jobs/retention", headers=JOB)
-    assert r.status_code == 200 and r.json()["webhook_deliveries_deleted"] == 1
-    assert {r["id"] for r in await rows(owner_conn)} == set(ids[1:])
+    assert r.status_code == 200 and r.json()["webhook_deliveries_deleted"] == 3
+    assert {r["id"] for r in await rows(owner_conn)} == {ids[1], ids[4]}
 
 
 # ------------------------------------------------------------------------------------- SSRF
 
 
-def test_the_switch_is_on_only_in_production(cluster):
-    assert make_settings(cluster, environment="production").webhook_urls_strict
-    assert not make_settings(cluster).webhook_urls_strict
+def test_the_switch_is_off_only_in_development_and_tests(cluster):
+    for name in ("production", "staging", "prod", "Production", "developmnet", ""):
+        assert make_settings(cluster, environment=name).webhook_urls_strict, name
+    assert not make_settings(cluster).webhook_urls_strict  # "test"
     assert not make_settings(cluster, environment="development").webhook_urls_strict
 
 
@@ -865,3 +862,181 @@ async def test_dns_rebinding_is_refused(org, client, owner_conn, receiver, stric
     assert receiver.requests == []
     [row] = await rows(owner_conn)
     assert row["last_error"] == "address not allowed"
+
+
+# ------------------------------------------------------------------- fairness and limits
+
+
+async def due_rows(owner_conn, org, hook, count: int, age: str) -> None:
+    await owner_conn.execute(
+        "INSERT INTO webhook_deliveries (org_id, endpoint_id, event_id, event_type, payload, "
+        "next_attempt_at) SELECT $1::uuid, $2::uuid, gen_random_uuid(), 'ping', '{}'::jsonb, "
+        "now() - $4::interval FROM generate_series(1, $3)",
+        org.id,
+        hook["id"],
+        count,
+        timedelta(hours=1) if age == "old" else timedelta(minutes=1),
+    )
+
+
+async def test_one_endpoint_cannot_take_the_whole_batch(make_org, client, owner_conn, app):
+    a, b = await make_org("Alpha"), await make_org("Beta")
+    slow = await make_hook(a, client, "http://127.0.0.1:9/slow")
+    other = await make_hook(b, client, "http://127.0.0.1:9/other")
+    await due_rows(owner_conn, a, slow, 30, "old")  # the oldest rows all belong to one endpoint
+    await due_rows(owner_conn, b, other, 3, "new")
+    claimed = await job.claim(app.state.db, 10)
+    per_endpoint = Counter(str(r.endpoint_id) for r in claimed)
+    assert per_endpoint == {slow["id"]: 2, other["id"]: 2}
+    # What this run already has in flight counts against an endpoint's share.
+    claimed = await job.claim(app.state.db, 10, {uuid.UUID(slow["id"]): 1})
+    assert Counter(str(r.endpoint_id) for r in claimed) == {slow["id"]: 1, other["id"]: 1}
+    claimed = await job.claim(app.state.db, 10, {uuid.UUID(slow["id"]): 2})
+    assert claimed == []
+
+
+async def test_a_slow_endpoint_does_not_hold_up_the_others(
+    make_org, client, owner_conn, receiver, monkeypatch
+):
+    a, b = await make_org("Alpha"), await make_org("Beta")
+    slow = await make_hook(a, client, "http://127.0.0.1:9/slow")
+    fast = await make_hook(b, client, receiver.url)
+    await due_rows(owner_conn, a, slow, 20, "old")
+    await due_rows(owner_conn, b, fast, 20, "new")
+    real_send = webhooks.send
+
+    async def send(url, *args, **kw):
+        if url.endswith("/slow"):
+            await asyncio.sleep(1)
+            return 200, None
+        return await real_send(url, *args, **kw)
+
+    monkeypatch.setattr(webhooks, "send", send)
+    monkeypatch.setattr(job, "CLAIM_BUDGET_SECONDS", 1.5)
+    result = await run_job(client)
+    # Two slow posts at a time for ~1.5 s; the other eight slots keep the fast endpoint moving.
+    assert len(receiver.requests) == 20
+    assert 20 + 2 <= result["delivered"] <= 20 + 4
+
+
+async def test_test_pings_are_rate_limited_per_organization(make_org, client):
+    a, b = await make_org("Alpha"), await make_org("Beta")
+    hook_a = await make_hook(a, client, "http://127.0.0.1:9/a")
+    hook_b = await make_hook(b, client, "http://127.0.0.1:9/b")
+    for _ in range(5):
+        await ping(a, client, hook_a)
+    r = await client.post(f"{HOOKS}/{hook_a['id']}/test", headers=a.owner_headers)
+    assert r.status_code == 429 and err(r) == "rate_limited" and "Retry-After" in r.headers
+    await ping(b, client, hook_b)  # another organization is not affected
+
+
+async def test_response_read_is_capped():
+    consumed = 0
+
+    async def chunks():
+        nonlocal consumed
+        for _ in range(1000):
+            consumed += 1
+            yield b"x" * 1024
+
+    got = await webhooks.read_capped(chunks())
+    assert len(got) == webhooks.MAX_RESPONSE_BYTES == 4096
+    assert consumed == 4  # the rest of the body is never read
+
+
+class SlowServer:
+    """Answers after ``delay`` seconds, or sends a 500 whose body trickles in a byte at a time."""
+
+    def __init__(self, *, delay: float = 0, trickle: int = 0) -> None:
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                try:
+                    time.sleep(delay)
+                    self.send_response(500 if trickle else 200)
+                    self.send_header("Content-Length", str(trickle))
+                    self.end_headers()
+                    for _ in range(trickle):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                except OSError:
+                    pass  # the client gave up, as it should
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.mark.parametrize("behaviour", [{"delay": 3}, {"trickle": 15}])
+async def test_the_whole_exchange_has_one_time_limit(behaviour):
+    server = SlowServer(**behaviour)
+    try:
+        started = time.monotonic()
+        result = await webhooks.send(server.url, b"{}", {}, strict=False, timeout=0.5)
+        assert result == (None, "timeout")
+        assert time.monotonic() - started < 1.5
+    finally:
+        server.close()
+
+
+async def test_save_time_lookup_has_a_time_limit(org, client, monkeypatch):
+    async def slow(host, port):
+        await asyncio.sleep(5)
+        return ["93.184.215.14"]
+
+    monkeypatch.setattr(webhooks, "resolve", slow)
+    monkeypatch.setattr(webhooks, "RESOLVE_TIMEOUT_SECONDS", 0.2)
+    r = await client.post(
+        HOOKS,
+        json={"url": "http://slow.example.test/", "events": ["person.created"]},
+        headers=org.owner_headers,
+    )
+    assert r.status_code == 400 and err(r) == "invalid_webhook_url"
+
+
+# ---------------------------------------------------------------------- odd job states
+
+
+async def test_an_endpoint_deleted_mid_flight_is_dropped_quietly(org, client, owner_conn, app):
+    hook = await make_hook(org, client, "http://127.0.0.1:9/a")
+    await ping(org, client, hook)
+    await ping(org, client, hook)
+    claimed = await job.claim(app.state.db, 10)
+    assert len(claimed) == 2
+    r = await client.delete(f"{HOOKS}/{hook['id']}", headers=org.owner_headers)
+    assert r.status_code == 204
+    assert await job._record(app.state.db, claimed[0], None, "timeout") is None
+    assert await job._record(app.state.db, claimed[1], 200, None) == "delivered"
+    assert await rows(owner_conn) == []
+
+
+async def test_an_error_before_sending_is_a_recorded_attempt(
+    org, client, owner_conn, receiver, monkeypatch
+):
+    hook = await make_hook(org, client, receiver.url)
+    await ping(org, client, hook)
+
+    def broken(payload):
+        raise ValueError(f"cannot encode {hook['secret']}")
+
+    monkeypatch.setattr(webhooks, "encode_body", broken)
+    assert (await run_job(client))["retrying"] == 1
+    [row] = await rows(owner_conn)
+    assert row["attempts"] == 1 and row["last_error"] == "delivery error (ValueError)"
+    assert receiver.requests == []
+
+
+async def test_accepting_an_invite_emits_person_updated(org, client, owner_conn):
+    await make_hook(org, client, "http://127.0.0.1:9/a", ["person.updated"])
+    emp = await org.add_user("emp")  # created invited, then the invite is accepted
+    [updated] = await rows(owner_conn, "person.updated")
+    assert updated["payload"]["data"]["user_id"] == emp["id"]
+    assert updated["payload"]["data"]["status"] == "active"

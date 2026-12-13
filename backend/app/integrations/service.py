@@ -24,6 +24,7 @@ from .schemas import (
     WebhookOut,
     WebhookUpdate,
 )
+from .webhooks_system import throttle_test
 
 
 def _brief(key: ApiKey) -> dict:
@@ -110,7 +111,9 @@ def _webhook_brief(endpoint: WebhookEndpoint) -> dict:
 
 async def _webhook(ctx: Ctx, webhook_id: uuid.UUID, *, lock: bool = False) -> WebhookEndpoint:
     stmt = select(WebhookEndpoint).where(WebhookEndpoint.id == webhook_id)
-    endpoint = (await ctx.db.execute(stmt.with_for_update() if lock else stmt)).scalar_one_or_none()
+    # FOR NO KEY UPDATE: emits only need KEY SHARE on the endpoint to insert deliveries for it.
+    stmt = stmt.with_for_update(key_share=True) if lock else stmt
+    endpoint = (await ctx.db.execute(stmt)).scalar_one_or_none()
     if endpoint is None:
         raise not_found("Webhook")
     return endpoint
@@ -133,7 +136,7 @@ async def create_webhook(ctx: Ctx, data: WebhookIn) -> WebhookCreated:
     url = await webhooks.validate_url(data.url, ctx.settings)
     # The organization row lock serializes concurrent creates, so the limit holds.
     await ctx.db.execute(
-        select(Organization.id).where(Organization.id == ctx.org_id).with_for_update()
+        select(Organization.id).where(Organization.id == ctx.org_id).with_for_update(key_share=True)
     )
     count = (await ctx.db.execute(select(func.count()).select_from(WebhookEndpoint))).scalar_one()
     if count >= MAX_WEBHOOKS:
@@ -160,11 +163,13 @@ async def create_webhook(ctx: Ctx, data: WebhookIn) -> WebhookCreated:
 
 
 async def update_webhook(ctx: Ctx, webhook_id: uuid.UUID, data: WebhookUpdate) -> WebhookEndpoint:
-    endpoint = await _webhook(ctx, webhook_id, lock=True)
     changes = data.model_dump(exclude_none=True)
+    if "url" in changes:  # DNS before the row lock: a slow lookup must not hold up emits
+        changes["url"] = await webhooks.validate_url(changes["url"], ctx.settings)
+    endpoint = await _webhook(ctx, webhook_id, lock=True)
     before = _webhook_brief(endpoint)
     if "url" in changes:
-        endpoint.url = await webhooks.validate_url(changes["url"], ctx.settings)
+        endpoint.url = changes["url"]
     if "events" in changes:
         endpoint.events = sorted(set(changes["events"]))
     if "active" in changes and changes["active"] != endpoint.active:
@@ -192,6 +197,7 @@ async def test_webhook(ctx: Ctx, webhook_id: uuid.UUID) -> None:
     endpoint = await _webhook(ctx, webhook_id)
     if not endpoint.active:
         raise conflict("webhook_inactive", "Resume the webhook before testing it")
+    await throttle_test(ctx.database, ctx.org_id)
     await webhooks.queue(
         ctx.db, ctx.org_id, [endpoint.id], webhooks.PING, {"webhook_id": endpoint.id}
     )

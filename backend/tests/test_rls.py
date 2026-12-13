@@ -429,6 +429,7 @@ def test_the_allowed_modules_really_exist_and_use_it():
         "auth/preauth.py",
         "places/desk_system.py",
         "integrations/keys_system.py",
+        "integrations/webhooks_system.py",
     }
 
 

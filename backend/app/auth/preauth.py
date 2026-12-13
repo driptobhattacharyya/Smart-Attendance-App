@@ -19,6 +19,7 @@ from ..core.db import Database
 from ..core.email import Outbox
 from ..core.errors import AppError, forbidden, unauthorized
 from ..core.security import PasswordHasher, new_token, sha256_hex, utcnow
+from ..integrations.webhooks import emit_person
 from ..people.models import User
 from ..people.schemas import UserOut
 from ..tenancy.models import Organization
@@ -321,6 +322,8 @@ async def accept_invite(
         user.password_hash = new_hash
         user.status = "active"
         user.last_login_at = utcnow()
+        await s.flush()
+        await emit_person(s, user.org_id, "person.updated", user.id)  # invited -> active
         tokens, _ = await issue_session(
             s,
             settings,

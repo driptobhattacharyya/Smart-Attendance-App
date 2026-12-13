@@ -66,6 +66,8 @@ def upgrade() -> None:
         "ON webhook_deliveries (endpoint_id, created_at DESC, id DESC)",
         "CREATE INDEX webhook_deliveries_delivered_idx ON webhook_deliveries (org_id, delivered_at) "
         "WHERE status = 'delivered'",
+        "CREATE INDEX webhook_deliveries_undelivered_idx ON webhook_deliveries (org_id, created_at) "
+        "WHERE status <> 'delivered'",
         # Requests manage endpoints (never rewrite a secret) and only ever add deliveries; the
         # delivery and retention jobs write the rest with the system role.
         *tenant_table_statements("webhook_endpoints", app_privileges="SELECT, INSERT, DELETE"),

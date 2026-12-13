@@ -130,8 +130,9 @@ class Settings(BaseSettings):
     @property
     def webhook_urls_strict(self) -> bool:
         """Webhook URLs must be https and every address their host resolves to must be public.
-        Off outside production so local receivers (http, localhost) work."""
-        return self.environment == "production"
+        On everywhere except development and tests (so local receivers work): an unknown or
+        misspelt environment name fails closed."""
+        return not self.is_development
 
     def assert_production_ready(self) -> None:
         if self.is_development:

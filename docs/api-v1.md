@@ -253,7 +253,7 @@ people outside the scope are `404`.
 | POST | `/integrations/webhooks` | `{url, events[]}` | `201`, the endpoint plus `secret` (`whsec_...`, shown only here); `409 webhook_limit_reached` past 10 |
 | PATCH | `/integrations/webhooks/{id}` | `{url?, events?, active?}` | the endpoint; `active: false` pauses, `true` resumes and clears the failure count |
 | DELETE | `/integrations/webhooks/{id}` | | `204`; its deliveries are deleted with it |
-| POST | `/integrations/webhooks/{id}/test` | | `202`, queues a `ping`; `409 webhook_inactive` while paused |
+| POST | `/integrations/webhooks/{id}/test` | | `202`, queues a `ping`; `409 webhook_inactive` while paused; `429 rate_limited` past 5 per organization per minute |
 | GET | `/integrations/webhooks/{id}/deliveries?limit&cursor` | | page of `{id, event_id, event_type, status, attempts, next_attempt_at, last_status, last_error, created_at, delivered_at}`, newest first |
 
 Events: `person.created|updated|disabled`, `attendance.checked_in|checked_out|day_corrected`,
@@ -272,12 +272,15 @@ Verifying a signature (Python):
 import hashlib, hmac, time
 
 def verify(secret: str, header: str, body: bytes, tolerance: int = 300) -> bool:
-    parts = dict(p.split("=", 1) for p in header.split(","))
-    t = int(parts["t"])
+    try:
+        parts = dict(p.split("=", 1) for p in header.split(","))
+        t, v1 = int(parts["t"]), parts["v1"]
+    except (KeyError, ValueError):  # malformed header
+        return False
     if abs(time.time() - t) > tolerance:  # reject replays of old deliveries
         return False
     expected = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, parts["v1"])
+    return hmac.compare_digest(expected.encode(), v1.encode())
 ```
 
 Use the raw request body exactly as received; parsing and re-serializing the JSON changes the bytes.
