@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
 
 API = "/api/v1"
 
@@ -40,6 +40,17 @@ async def test_duplicate_external_id_is_409_and_per_organization(org, make_org, 
         headers=h,
     )
     assert r.status_code == 409 and r.json()["error"]["code"] == "external_id_taken"
+    # Mapped by constraint name, not message text (some driver versions quote the value in it).
+    await org.add_user(
+        "d", external_id="users_email_key", employee_code="users_org_external_id_key"
+    )
+    for field, value, code in (
+        ("external_id", "users_email_key", "external_id_taken"),
+        ("employee_code", "users_org_external_id_key", "employee_code_taken"),
+        ("email", f"d.{org.slug}@example.com", "email_taken"),
+    ):
+        r = await client.patch(f"{API}/people/{b['id']}", json={field: value}, headers=h)
+        assert r.status_code == 409 and r.json()["error"]["code"] == code, field
     other = await make_org("Other Co")
     again = await other.add_user("a", external_id="HR-1")
     assert again["external_id"] == "HR-1"
@@ -48,7 +59,7 @@ async def test_duplicate_external_id_is_409_and_per_organization(org, make_org, 
 async def test_external_id_in_csv_and_timesheet(org, client):
     h = org.owner_headers
     await org.add_user("a", external_id="HR-77")
-    past = date.today() - timedelta(days=3)
+    past = datetime.now(UTC).date() - timedelta(days=3)
     r = await client.get(f"{API}/reports/export.csv?start={past}&end={past}", headers=h)
     lines = r.text.strip().splitlines()
     header = lines[0].split(",")

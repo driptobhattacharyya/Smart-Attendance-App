@@ -43,6 +43,7 @@ from .schemas import EventOut
 from .store import (
     compute_many,
     local_date,
+    locked_through,
     office_info,
     open_session_query,
 )
@@ -466,7 +467,13 @@ async def day_detail(ctx: Ctx, user_id: uuid.UUID, day: date) -> dict[str, Any]:
             select(AttendanceDay).where(AttendanceDay.user_id == user.id, AttendanceDay.day == day)
         )
     ).scalar_one_or_none()
-    live = (await compute_many(ctx.db, [(user, office, day)], utcnow()))[(user.id, day)]
+    stored = _day_dict(row) if row else None
+    lock = await locked_through(ctx.db, ctx.org_id)
+    if lock is not None and day <= lock:
+        calculated = stored  # frozen: a locked day is never recomputed
+    else:
+        live = (await compute_many(ctx.db, [(user, office, day)], utcnow()))[(user.id, day)]
+        calculated = _record_dict(live)
     session_ids = [e.id for e in events if e.type in ("check_in", "remote_check_in")]
     samples = []
     if session_ids:
@@ -483,8 +490,8 @@ async def day_detail(ctx: Ctx, user_id: uuid.UUID, day: date) -> dict[str, Any]:
     return {
         "user": {"id": user.id, "name": user.name, "employee_code": user.employee_code},
         "day": day,
-        "stored": _day_dict(row) if row else None,
-        "calculated": _record_dict(live),
+        "stored": stored,
+        "calculated": calculated,
         "events": await _events_out(ctx, events),
         "samples": [_sample_dict(s) for s in samples],
     }
@@ -612,12 +619,14 @@ async def timesheet(
             )
         ).scalars():
             stored[(d.user_id, d.day)] = d
+    # A locked day is never computed live: no stored row means no row.
+    lock = await locked_through(ctx.db, ctx.org_id)
     missing = []
     for u in users:
         office = offices.get(u.office_id) if u.office_id else None
         today = local_date(now, _tz(office))
         for d in days:
-            if (u.id, d) not in stored and d < today:
+            if (u.id, d) not in stored and d < today and (lock is None or d > lock):
                 missing.append((u, office, d))
     filled = await compute_many(ctx.db, missing, now)
     rows = []
@@ -739,13 +748,19 @@ async def export_csv(
         ).scalars():
             stored[(d.user_id, d.day)] = d
     # Days with no stored row still count when they are over (as in timesheet): absent, leave...
+    # except locked days, which are exactly their stored rows.
+    lock = await locked_through(ctx.db, ctx.org_id)
     missing = []
     for u in users:
         if u.status != "active":
             continue
         office = offices.get(u.office_id) if u.office_id else None
         today = local_date(now, _tz(office))
-        missing.extend((u, office, d) for d in days if (u.id, d) not in stored and d < today)
+        missing.extend(
+            (u, office, d)
+            for d in days
+            if (u.id, d) not in stored and d < today and (lock is None or d > lock)
+        )
     filled = await compute_many(ctx.db, missing, now)
     total = len(stored) + len(filled)
     if total > MAX_EXPORT_ROWS:
@@ -759,10 +774,11 @@ async def export_csv(
 
     for u in users:
         office = offices.get(u.office_id) if u.office_id else None
-        tz = ZoneInfo(_tz(office))
         for day in days:
             d = stored.get((u.id, day))
             if d is not None:
+                # In the timezone of the office the row was computed for, not the current one.
+                tz = ZoneInfo(_tz(offices.get(d.office_id) if d.office_id else None))
                 times = [hhmm(d.first_in, tz), hhmm(d.last_out, tz)]
                 numbers = [
                     d.worked_minutes,

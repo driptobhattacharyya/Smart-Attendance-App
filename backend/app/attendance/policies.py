@@ -12,7 +12,7 @@ from .models import AttendancePolicy
 from .rules import policies_for_org, policy_for_day
 from .schemas import PolicyCreate, PolicyOut
 from .service import load_env
-from .store import local_date, office_info
+from .store import assert_unlocked, local_date, office_info
 
 
 def _out(p: AttendancePolicy) -> PolicyOut:
@@ -45,6 +45,7 @@ async def create_policy(ctx: Ctx, data: PolicyCreate) -> PolicyOut:
         raise bad_request(
             "policy_in_past", "A policy cannot take effect in the past", earliest=str(earliest)
         )
+    await assert_unlocked(ctx.db, ctx.org_id, data.effective_from)  # would re-read locked days
     row = AttendancePolicy(
         id=uuid.uuid4(),
         org_id=ctx.org_id,

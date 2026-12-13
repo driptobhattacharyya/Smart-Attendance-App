@@ -4,12 +4,18 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
+from ...attendance.store import locked_through
 from ...auth.deps import Ctx, client_ip
 from ...core.config import Settings
 from ...core.db import Database, get_database, get_settings_dep
 from ...people.schemas import UserOut
-from ...rbac.deps import require_permission
-from ...rbac.permissions import ORG_MANAGE, POLICIES_MANAGE
+from ...rbac.deps import require_any_permission, require_permission
+from ...rbac.permissions import (
+    ATTENDANCE_VIEW_ORG,
+    ORG_MANAGE,
+    POLICIES_MANAGE,
+    REPORTS_EXPORT,
+)
 from ...tenancy import service
 from ...tenancy.schemas import AttendanceLockIn, OrgOut, OrgUpdate, SignupIn, SignupOut
 from ...tenancy.signup import signup_org
@@ -60,3 +66,13 @@ async def put_attendance_lock(
     data: AttendanceLockIn, ctx: Annotated[Ctx, Depends(require_permission(POLICIES_MANAGE))]
 ):
     return await service.set_attendance_lock(ctx, data.locked_through)
+
+
+@router.get("/orgs/current/attendance-lock", response_model=AttendanceLockIn)
+async def get_attendance_lock(
+    ctx: Annotated[
+        Ctx,
+        Depends(require_any_permission(POLICIES_MANAGE, REPORTS_EXPORT, ATTENDANCE_VIEW_ORG)),
+    ],
+):
+    return {"locked_through": await locked_through(ctx.db, ctx.org_id)}
