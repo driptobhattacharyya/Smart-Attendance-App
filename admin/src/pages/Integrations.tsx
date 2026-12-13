@@ -315,11 +315,12 @@ function PayrollLock({ canEdit }: { canEdit: boolean }) {
   const current = q.data?.locked_through ?? null;
 
   const save = useMutation({
-    mutationFn: (locked_through: string | null) => api<{ locked_through: string | null }>("/orgs/current/attendance-lock", { method: "PUT", body: { locked_through } }),
-    onSuccess: (r) => {
-      toast.success(r.locked_through ? "Payroll lock saved" : "Payroll lock cleared");
+    // PUT answers with the whole organization, so the date shown comes from what was sent.
+    mutationFn: (locked_through: string | null) => api<unknown>("/orgs/current/attendance-lock", { method: "PUT", body: { locked_through } }),
+    onSuccess: (_r, locked_through) => {
+      toast.success(locked_through ? "Payroll lock saved" : "Payroll lock cleared");
       setDate("");
-      qc.setQueryData(["attendance-lock"], r);
+      qc.setQueryData(["attendance-lock"], { locked_through });
     },
     onError: (e: unknown) => setError(lockError(e)),
   });
