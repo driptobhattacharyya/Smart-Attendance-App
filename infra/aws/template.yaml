@@ -145,6 +145,15 @@ Resources:
       InvocationEndpoint: !Sub "${ApiFunctionUrl.FunctionUrl}api/v1/internal/jobs/retention"
       InvocationRateLimitPerSecond: 1
 
+  DeliverWebhooksDestination:
+    Type: AWS::Events::ApiDestination
+    Properties:
+      Name: !Sub "${AWS::StackName}-deliver-webhooks"
+      ConnectionArn: !GetAtt JobsConnection.Arn
+      HttpMethod: POST
+      InvocationEndpoint: !Sub "${ApiFunctionUrl.FunctionUrl}api/v1/internal/jobs/deliver-webhooks"
+      InvocationRateLimitPerSecond: 1
+
   JobsInvokeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -165,6 +174,7 @@ Resources:
                 Resource:
                   - !GetAtt CloseStaleDestination.Arn
                   - !GetAtt RetentionDestination.Arn
+                  - !GetAtt DeliverWebhooksDestination.Arn
 
   CloseStaleRule:
     Type: AWS::Events::Rule
@@ -180,6 +190,21 @@ Resources:
           Input: "{}"
           RetryPolicy:
             MaximumRetryAttempts: 2
+
+  DeliverWebhooksRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${AWS::StackName}-deliver-webhooks"
+      Description: Post due webhook deliveries to customer endpoints (every minute)
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: deliver-webhooks
+          Arn: !GetAtt DeliverWebhooksDestination.Arn
+          RoleArn: !GetAtt JobsInvokeRole.Arn
+          Input: "{}"
+          RetryPolicy:
+            MaximumRetryAttempts: 0 # the next run is a minute away; rows are leased, never lost
 
   RetentionRule:
     Type: AWS::Events::Rule

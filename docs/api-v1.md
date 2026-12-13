@@ -1,7 +1,7 @@
 # Attendify API v1
 
 Base path `/api/v1`. JSON in and out, timestamps ISO-8601 UTC, ids are UUIDs. OpenAPI is served at
-`/openapi.json` and is the machine-readable contract. The planned integration API (API keys, external ids, bulk sync, period lock, webhooks) is described in [`integration-v1.md`](integration-v1.md) and is not built yet.
+`/openapi.json` and is the machine-readable contract. The integration API (API keys, external ids, bulk sync, period lock, webhooks) is specified in [`integration-v1.md`](integration-v1.md).
 
 ## Conventions
 
@@ -245,14 +245,52 @@ people outside the scope are `404`.
 `early_leave`, `overtime`, `remote`, `corrected`, `open`, `missing_check_out`, `auto_checked_out`,
 `short_day`, `non_working_day`, `worked_on_leave`.
 
+## Webhooks (`org.manage`, signed-in users only; API keys get `403 user_required`)
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/integrations/webhooks?limit&cursor` | | page of `{id, url, events, active, disabled_reason, consecutive_failures, created_by, created_at}` |
+| POST | `/integrations/webhooks` | `{url, events[]}` | `201`, the endpoint plus `secret` (`whsec_...`, shown only here); `409 webhook_limit_reached` past 10 |
+| PATCH | `/integrations/webhooks/{id}` | `{url?, events?, active?}` | the endpoint; `active: false` pauses, `true` resumes and clears the failure count |
+| DELETE | `/integrations/webhooks/{id}` | | `204`; its deliveries are deleted with it |
+| POST | `/integrations/webhooks/{id}/test` | | `202`, queues a `ping`; `409 webhook_inactive` while paused |
+| GET | `/integrations/webhooks/{id}/deliveries?limit&cursor` | | page of `{id, event_id, event_type, status, attempts, next_attempt_at, last_status, last_error, created_at, delivered_at}`, newest first |
+
+Events: `person.created|updated|disabled`, `attendance.checked_in|checked_out|day_corrected`,
+`request.decided`, `attendance.period_locked`. A bad URL is `400 invalid_webhook_url`. Audit
+actions: `webhook.create|update|delete|test`, and `webhook.deactivated` (system) after 50
+consecutive failed attempts.
+
+Each delivery is `POST <url>` with a JSON body `{"id", "type", "created_at", "org_id", "data"}`
+and the headers `X-Attendify-Event`, `X-Attendify-Delivery` (stable across retries: deduplicate on
+it) and `X-Attendify-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">`, keyed with the
+secret string as UTF-8 bytes. Any 2xx counts as delivered; redirects are not followed.
+
+Verifying a signature (Python):
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, header: str, body: bytes, tolerance: int = 300) -> bool:
+    parts = dict(p.split("=", 1) for p in header.split(","))
+    t = int(parts["t"])
+    if abs(time.time() - t) > tolerance:  # reject replays of old deliveries
+        return False
+    expected = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, parts["v1"])
+```
+
+Use the raw request body exactly as received; parsing and re-serializing the JSON changes the bytes.
+
 ## Internal jobs
 
-`POST /internal/jobs/{close-stale-sessions|retention|recompute}` with header
+`POST /internal/jobs/{close-stale-sessions|retention|recompute|deliver-webhooks}` with header
 `X-Internal-Job-Secret: <INTERNAL_JOB_SECRET>` (constant-time compare; `401 invalid_job_secret`,
 `503 jobs_disabled` when unset). Exempt from `X-Origin-Auth`.
 `close-stale-sessions` -> `{closed, failed}`; `retention` -> `{samples_deleted, events_stripped,
-challenges_deleted, keys_deleted}`; `recompute` takes `{start, end, org_id?, user_id?}` (max 93 days)
--> `{orgs, users, days}`.
+challenges_deleted, keys_deleted, webhook_deliveries_deleted}`; `recompute` takes `{start, end,
+org_id?, user_id?}` (max 93 days) -> `{orgs, users, days}`; `deliver-webhooks` (every minute) ->
+`{delivered, retrying, failed}`.
 
 Further audit actions: `attendance.rejected`, `attendance.interval_added`, `attendance.event_voided`,
 `face.enroll|delete|verify_failed`, `request.create|approve|reject|cancel`, `policy.create`,

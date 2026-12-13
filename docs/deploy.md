@@ -74,7 +74,7 @@ sam deploy --guided          # stack attendify-api, region ap-south-1
 
 The prompts ask for the template parameters: `DatabaseUrl`, `DatabaseSystemUrl`, `DataKey`, `InternalJobSecret`, `JwtSecret`, `OriginSecret`, `EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpUsername`, `SmtpPassword`, plus `AllowSignup` and `PublicOrigin` (defaults exist). Answers to the other prompts are in `infra/aws/README.md`. When it finishes, copy the `FunctionUrl` output (it looks like `https://abcd1234.lambda-url.ap-south-1.on.aws/`).
 
-The stack also creates two EventBridge schedules: `close-stale-sessions` every 5 minutes and `retention` daily.
+The stack also creates three EventBridge schedules: `close-stale-sessions` every 5 minutes, `deliver-webhooks` every minute and `retention` daily.
 
 Check it:
 

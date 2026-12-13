@@ -30,6 +30,7 @@ from sqlalchemy.orm import aliased
 
 from ..core.errors import bad_request, conflict
 from ..core.security import utcnow
+from ..integrations.webhooks import emit_attendance_event
 from ..people.models import User
 from ..places.models import Office
 from ..tenancy.models import Organization
@@ -156,6 +157,19 @@ async def append_event(
     )
     db.add(event)
     await db.flush()
+    if type in START_TYPES or type in CLOSE_TYPES:
+        # The one funnel for check-ins and every kind of check-out (app, heartbeat, expiry, jobs,
+        # disabling): the webhook goes out with the event or not at all.
+        await emit_attendance_event(
+            db,
+            org_id,
+            user_id,
+            type=type,
+            day=day,
+            at=occurred_at,
+            session_id=session_id,
+            reason=event.payload.get("reason"),
+        )
     return event
 
 

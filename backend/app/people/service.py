@@ -20,6 +20,7 @@ from ..core.errors import AppError, bad_request, conflict, forbidden, not_found
 from ..core.pagination import keyset_page
 from ..core.security import new_token, sha256_hex, utcnow
 from ..integrations.service import revoke_keys_created_by
+from ..integrations.webhooks import emit_person
 from ..places.models import Office
 from ..rbac.permissions import (
     KEY_MANAGEABLE_ROLE_PERMISSIONS,
@@ -291,6 +292,7 @@ async def create_user(
     if not password and send_invite:
         await issue_invite(ctx, user)
     await ctx.audit("people.create", "user", user.id, after=snapshot(user))
+    await emit_person(ctx.db, ctx.org_id, "person.created", user.id)
     return user
 
 
@@ -340,6 +342,8 @@ async def update_user(ctx: Ctx, user_id: uuid.UUID, data: UserUpdate) -> User:
         )
         queue_email_changed_notice(ctx.outbox, to=before["email"], name=user.name)
     await ctx.audit("people.update", "user", user.id, before, snapshot(user))
+    if snapshot(user) != before:
+        await emit_person(ctx.db, ctx.org_id, "person.updated", user.id)
     return user
 
 
@@ -364,6 +368,8 @@ async def update_me(ctx: Ctx, name: str | None, phone: str | None, fields: set[s
         user.phone = phone
     await ctx.db.flush()
     await ctx.audit("people.update_self", "user", user.id, before, snapshot(user))
+    if snapshot(user) != before:
+        await emit_person(ctx.db, ctx.org_id, "person.updated", user.id)
     return user
 
 
@@ -407,6 +413,7 @@ async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
         before,
         {**snapshot(user), "sessions_revoked": revoked, "face_deleted": face_deleted},
     )
+    await emit_person(ctx.db, ctx.org_id, "person.disabled", user.id)
     return user
 
 
@@ -425,6 +432,7 @@ async def enable_user(ctx: Ctx, user_id: uuid.UUID, *, send_invite: bool = True)
     if user.status == "invited" and send_invite:
         await issue_invite(ctx, user)
     await ctx.audit("people.enable", "user", user.id, before, snapshot(user))
+    await emit_person(ctx.db, ctx.org_id, "person.updated", user.id)
     return user
 
 

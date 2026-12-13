@@ -12,6 +12,7 @@ from ..auth.deps import Ctx
 from ..core.errors import bad_request, conflict, forbidden, not_found
 from ..core.pagination import keyset_page
 from ..core.security import utcnow
+from ..integrations.webhooks import emit_days_corrected, emit_request_decided
 from ..people.models import User
 from ..places.models import Office
 from ..rbac.permissions import REQUESTS_APPROVE_ORG, REQUESTS_APPROVE_TEAM
@@ -252,7 +253,9 @@ async def decide(ctx: Ctx, request_id: uuid.UUID, data: DecisionIn) -> RequestOu
                 row.start_date + timedelta(days=i)
                 for i in range((row.end_date - row.start_date).days + 1)
             ]
-            await recompute_days(ctx.db, target, days, office=office)
+            records = await recompute_days(ctx.db, target, days, office=office)
+            await emit_days_corrected(ctx.db, ctx.org_id, row.user_id, records, "request")
+    await emit_request_decided(ctx.db, ctx.org_id, row)
     await ctx.audit(f"request.{data.action}", "request", row.id, before, snapshot(row))
     return to_out(row, target.name)
 

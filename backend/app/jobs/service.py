@@ -29,12 +29,14 @@ from ..core.config import Settings
 from ..core.db import Database
 from ..core.idempotency import purge_expired
 from ..core.security import utcnow
+from ..integrations.models import WebhookDelivery
 from ..people.models import User
 from ..places.models import Office
 from ..tenancy.models import Organization
 
 logger = logging.getLogger("attendify.jobs")
 MAX_RECOMPUTE_DAYS = 93
+WEBHOOK_RETENTION = timedelta(days=30)
 
 
 async def _org_ids(database: Database, only: uuid.UUID | None = None) -> list[uuid.UUID]:
@@ -77,13 +79,15 @@ async def close_stale_sessions(database: Database) -> dict[str, Any]:
 
 async def retention(database: Database, settings: Settings) -> dict[str, Any]:
     """Section 9: drop presence samples and coordinates older than the org's retention window.
-    Daily totals (``attendance_days``) and the event skeleton are kept."""
+    Daily totals (``attendance_days``) and the event skeleton are kept. Delivered webhook rows
+    go after 30 days."""
     now = utcnow()
     totals = {
         "samples_deleted": 0,
         "events_stripped": 0,
         "challenges_deleted": 0,
         "keys_deleted": 0,
+        "webhook_deliveries_deleted": 0,
     }
     for org_id in await _org_ids(database):
         async with database.system_session() as s:
@@ -120,6 +124,14 @@ async def retention(database: Database, settings: Settings) -> dict[str, Any]:
             totals["samples_deleted"] += samples.rowcount or 0
             totals["events_stripped"] += stripped.rowcount or 0
             totals["challenges_deleted"] += challenges.rowcount or 0
+            deliveries = await s.execute(
+                delete(WebhookDelivery).where(
+                    WebhookDelivery.org_id == org_id,
+                    WebhookDelivery.status == "delivered",
+                    WebhookDelivery.delivered_at < now - WEBHOOK_RETENTION,
+                )
+            )
+            totals["webhook_deliveries_deleted"] += deliveries.rowcount or 0
             totals["keys_deleted"] += await purge_expired(s)
     return totals
 

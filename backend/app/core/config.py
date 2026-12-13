@@ -127,6 +127,12 @@ class Settings(BaseSettings):
     def is_development(self) -> bool:
         return self.environment in ("development", "test")
 
+    @property
+    def webhook_urls_strict(self) -> bool:
+        """Webhook URLs must be https and every address their host resolves to must be public.
+        Off outside production so local receivers (http, localhost) work."""
+        return self.environment == "production"
+
     def assert_production_ready(self) -> None:
         if self.is_development:
             return

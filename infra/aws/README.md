@@ -113,11 +113,12 @@ the same VPC, Supabase/Neon PrivateLink).
 ## Scheduled jobs
 
 `template.yaml` creates an EventBridge **Connection** (API key header `X-Internal-Job-Secret`,
-value `InternalJobSecret`), two **API destinations** and two **rules** that call the Function URL:
+value `InternalJobSecret`), three **API destinations** and three **rules** that call the Function URL:
 
 | Rule | Schedule | Endpoint |
 |---|---|---|
 | `attendify-api-close-stale-sessions` | every 5 minutes | `POST /api/v1/internal/jobs/close-stale-sessions` |
+| `attendify-api-deliver-webhooks` | every minute | `POST /api/v1/internal/jobs/deliver-webhooks` |
 | `attendify-api-retention` | daily 21:30 UTC | `POST /api/v1/internal/jobs/retention` |
 
 The job paths are exempt from the `X-Origin-Auth` check and are protected by the job secret alone

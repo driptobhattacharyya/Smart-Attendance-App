@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from ..rbac.permissions import API_KEY_PERMISSIONS
+from .webhooks import EVENT_TYPES
 
 
 class ApiKeyIn(BaseModel):
@@ -32,3 +33,50 @@ class ApiKeyOut(BaseModel):
 
 class ApiKeyCreated(ApiKeyOut):
     token: str = Field(description="Shown only in this response; store it now.")
+
+
+WebhookEvent = Literal[EVENT_TYPES]  # type: ignore[valid-type]
+WebhookUrl = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)]
+
+
+class WebhookIn(BaseModel):
+    url: WebhookUrl
+    events: list[WebhookEvent] = Field(min_length=1)
+
+
+class WebhookUpdate(BaseModel):
+    url: WebhookUrl | None = None
+    events: list[WebhookEvent] | None = Field(default=None, min_length=1)
+    active: bool | None = None
+
+
+class WebhookOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    url: str
+    events: list[str]
+    active: bool
+    disabled_reason: str | None
+    consecutive_failures: int
+    created_by: uuid.UUID
+    created_at: datetime
+
+
+class WebhookCreated(WebhookOut):
+    secret: str = Field(description="Shown only in this response; store it now.")
+
+
+class WebhookDeliveryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    event_id: uuid.UUID
+    event_type: str
+    status: str
+    attempts: int
+    next_attempt_at: datetime
+    last_status: int | None
+    last_error: str | None
+    created_at: datetime
+    delivered_at: datetime | None

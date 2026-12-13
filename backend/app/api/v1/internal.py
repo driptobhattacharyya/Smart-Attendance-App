@@ -13,7 +13,7 @@ from ...core.config import Settings
 from ...core.db import Database, get_database, get_settings_dep
 from ...core.errors import AppError, bad_request, unauthorized
 from ...core.security import constant_time_equal
-from ...jobs import service
+from ...jobs import service, webhooks
 
 SECRET_HEADER = "X-Internal-Job-Secret"
 
@@ -53,6 +53,11 @@ async def close_stale_sessions(db: Db):
 @router.post("/retention")
 async def retention(db: Db, request: Request):
     return await service.retention(db, request.app.state.settings)
+
+
+@router.post("/deliver-webhooks")
+async def deliver_webhooks(db: Db, request: Request):
+    return await webhooks.deliver_webhooks(db, request.app.state.settings)
 
 
 @router.post("/recompute")

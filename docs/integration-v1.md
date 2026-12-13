@@ -166,36 +166,61 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
 
 ## 5. Webhooks
 
-- Tables: `webhook_endpoints` (`id`, `org_id`, `url`, `secret_enc` encrypted with the data key,
-  `events text[]`, `active`, `created_by`, `created_at`, `disabled_reason`) and
-  `webhook_deliveries` (`id`, `org_id`, `endpoint_id`, `event_id`, `event_type`, `payload jsonb`,
-  `status` pending | delivered | failed, `attempts`, `next_attempt_at`, `last_status`,
-  `last_error`, `created_at`, `delivered_at`).
+- Tables: `webhook_endpoints` (`id`, `org_id`, `url`, `secret_enc` encrypted with the data key
+  (AES-GCM, bound to the endpoint id), `events text[]`, `active`, `created_by`, `created_at`,
+  `disabled_reason`, `consecutive_failures`) and `webhook_deliveries` (`id`, `org_id`,
+  `endpoint_id`, `event_id`, `event_type`, `payload jsonb`, `status` pending | delivered | failed,
+  `attempts`, `next_attempt_at`, `last_status`, `last_error`, `created_at`, `delivered_at`).
+  Deleting an endpoint deletes its deliveries. The app role may insert deliveries but never change
+  them; the delivery and retention jobs write the rest with the system role.
 - Events are written to `webhook_deliveries` inside the same transaction as the change that
-  caused them (an outbox), one row per subscribed active endpoint. If the change rolls back, so
-  does the event.
-- Event types in v1: `person.created`, `person.updated`, `person.disabled`,
-  `attendance.checked_in`, `attendance.checked_out` (including automatic check-out),
-  `attendance.day_corrected` (a correction, void or approved request changed a day),
-  `request.decided`, `attendance.period_locked`.
+  caused them (an outbox), one row per subscribed active endpoint, all rows of one event sharing
+  one `event_id`. If the change rolls back, so does the event (a failed bulk-sync row's savepoint
+  included). With no subscribed endpoint, emitting costs one query and writes nothing.
+- Event types in v1: `person.created`, `person.updated` (also re-enabling and a person editing
+  their own name or phone), `person.disabled`, `attendance.checked_in`, `attendance.checked_out`
+  (including automatic check-out: heartbeat, expiry, the stale-session job, disabling a person),
+  `attendance.day_corrected` (a correction, void or approved correction or leave request changed a
+  day; one event per day), `request.decided` (approved or rejected), `attendance.period_locked`
+  (every move of the lock, including backwards or clearing). `ping` is sent only by the test route.
 - Payload envelope: `{"id": "<event uuid>", "type": "...", "created_at": "...",
   "org_id": "...", "data": {...}}`. `data` always identifies people by `user_id`,
-  `employee_code` and `external_id`. No coordinates, face data or device details are sent.
+  `employee_code` and `external_id`. No coordinates, face data, device details or IP addresses
+  are sent. Person events add `name`, `email`, `status`, `role_key`, `department`, `office` and
+  `manager_external_id`. Check-in and check-out add `office`, `day`, `at`, `session_id` and
+  `remote` or `automatic` plus `reason`. `day_corrected` adds `office`, `day`, `cause` (correction
+  | void | request) and the day's stored totals (`status`, `first_in`, `last_out`, the `*_minutes`
+  columns, `flags`). `request.decided` adds `request_id`, `kind`, `start_date`, `end_date`,
+  `status`, `decided_at`. `period_locked` is `{"locked_through", "previous_locked_through"}`.
 - Delivery: `POST /internal/jobs/deliver-webhooks` (job secret), meant to run every minute. It
-  claims due rows with `FOR UPDATE SKIP LOCKED`, posts with a 10 second timeout and no redirects,
-  and treats any 2xx as delivered. Otherwise it retries with backoff (1m, 5m, 30m, 2h, 6h, 12h,
-  24h) and marks the row failed after the last attempt. An endpoint with 50 consecutive failed
-  deliveries is deactivated with a reason.
+  claims due rows with `FOR UPDATE SKIP LOCKED` in a short transaction that also moves
+  `next_attempt_at` 2 minutes ahead (a lease: a run that dies mid-flight leaves its rows due again),
+  posts at most 10 at a time with a 10 second timeout for the whole exchange and no redirects, and
+  treats any 2xx as delivered. It stops claiming after 15 seconds and after 500 rows, so it ends
+  inside the Lambda's 30 second timeout. Otherwise it retries with backoff (1m, 5m, 30m, 2h, 6h,
+  12h, 24h), so 8 attempts in all, and marks the row failed after the last attempt. An endpoint with
+  50 consecutive failed attempts is deactivated with a reason (audited as `webhook.deactivated`);
+  any success resets the count. Rows of an inactive endpoint or a suspended organization are held,
+  not sent. Only the response status and the first 200 characters of a non-2xx body are kept.
 - Signature: header `X-Attendify-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">`
-  using the endpoint's secret, plus `X-Attendify-Event` and `X-Attendify-Delivery` (the delivery
-  id, stable across retries, for the receiver's deduplication).
-- URL rules: `https` only when `ENVIRONMENT=production`; the host must not resolve to a loopback,
-  private, link-local or metadata address (checked when the endpoint is saved and again at each
-  delivery). `http` to any host is allowed outside production so local testing works.
+  using the endpoint's secret (the `whsec_...` string as UTF-8 bytes), plus `X-Attendify-Event` and
+  `X-Attendify-Delivery` (the delivery id, stable across retries, for the receiver's
+  deduplication).
+- URL rules: `https` only when `ENVIRONMENT=production`; no user name or password in the URL. In
+  production every address the host resolves to must be global unicast: loopback, private,
+  link-local, CGNAT (100.64.0.0/10), multicast, reserved, unspecified and the metadata addresses
+  (169.254.169.254, fd00:ec2::254) are refused, including IPv6 forms that embed an IPv4 address.
+  Checked when the endpoint is saved and again at each delivery, which resolves the host once,
+  connects to that vetted address (not a second lookup, so DNS rebinding cannot swap it) and keeps
+  the hostname for the Host header, TLS SNI and the certificate check. Proxies from the
+  environment are ignored. Outside production `http` and any host are allowed so local testing
+  works (`Settings.webhook_urls_strict`). Any port is allowed.
 - Management, user principals with `org.manage`: `GET/POST /integrations/webhooks`,
   `PATCH/DELETE /integrations/webhooks/{id}`, `POST /integrations/webhooks/{id}/test` (queues a
-  `ping` event), `GET /integrations/webhooks/{id}/deliveries` (recent attempts, paged). The secret
-  is generated by the server and shown once on creation.
+  `ping` event; 409 `webhook_inactive` while paused), `GET /integrations/webhooks/{id}/deliveries`
+  (recent attempts, paged, without payloads). The secret is generated by the server and shown once
+  on creation. At most 10 endpoints per organization (409 `webhook_limit_reached`). Pausing sets
+  `disabled_reason` to `paused`; resuming clears it and the failure count.
 - Delivered rows older than 30 days are removed by the existing retention job.
 
 ## 6. Admin console

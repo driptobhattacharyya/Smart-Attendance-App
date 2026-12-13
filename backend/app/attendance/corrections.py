@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 from ..auth.deps import Ctx
 from ..core.errors import conflict, forbidden, not_found
 from ..core.security import utcnow
+from ..integrations.webhooks import emit_days_corrected
 from ..people.models import User
 from ..places.models import Office
 from ..rbac.permissions import ATTENDANCE_CORRECT
@@ -70,7 +71,8 @@ async def add_interval(ctx: Ctx, data: IntervalCorrectionIn) -> EventOut:
             "reason": data.reason,
         },
     )
-    await recompute_days(ctx.db, user, [day], office=office)
+    records = await recompute_days(ctx.db, user, [day], office=office)
+    await emit_days_corrected(ctx.db, ctx.org_id, user.id, records, "correction")
     await ctx.audit(
         "attendance.interval_added",
         "user",
@@ -111,7 +113,8 @@ async def void_event(ctx: Ctx, data: VoidEventIn) -> EventOut:
         actor_user_id=ctx.user_id,
         payload={"reason": data.reason, "voided_type": target.type},
     )
-    await recompute_days(ctx.db, user, [target.day], office=office)
+    records = await recompute_days(ctx.db, user, [target.day], office=office)
+    await emit_days_corrected(ctx.db, ctx.org_id, user.id, records, "void")
     await ctx.audit(
         "attendance.event_voided",
         "user",

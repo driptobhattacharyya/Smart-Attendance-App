@@ -53,6 +53,7 @@ NO_CTX_ROUTES = {
     ("POST", "/api/v1/internal/jobs/close-stale-sessions"),
     ("POST", "/api/v1/internal/jobs/retention"),
     ("POST", "/api/v1/internal/jobs/recompute"),
+    ("POST", "/api/v1/internal/jobs/deliver-webhooks"),
 }
 
 

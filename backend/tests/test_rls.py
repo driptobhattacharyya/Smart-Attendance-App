@@ -83,6 +83,14 @@ async def populate(client, org, mailbox):
         headers=h,
     )
     assert r.status_code == 201, r.text
+    r = await client.post(
+        f"{API}/integrations/webhooks",
+        json={"url": "http://127.0.0.1:9/hook", "events": ["person.created"]},
+        headers=h,
+    )
+    assert r.status_code == 201, r.text
+    r = await client.post(f"{API}/integrations/webhooks/{r.json()['id']}/test", headers=h)
+    assert r.status_code == 202, r.text
 
 
 async def insert_idempotency_row(session_factory, org_id):

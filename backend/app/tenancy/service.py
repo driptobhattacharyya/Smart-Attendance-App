@@ -16,6 +16,7 @@ from ..attendance.store import locked_through as current_lock
 from ..auth.deps import Ctx
 from ..core.errors import AppError, bad_request, conflict
 from ..core.security import utcnow
+from ..integrations.webhooks import emit
 from ..people.models import User
 from .models import Organization
 
@@ -145,6 +146,12 @@ async def set_attendance_lock(ctx: Ctx, locked_through: date | None) -> Organiza
             org.id,
             {"locked_through": before},
             {"locked_through": locked_through},
+        )
+        await emit(
+            ctx.db,
+            org.id,
+            "attendance.period_locked",
+            {"locked_through": locked_through, "previous_locked_through": before},
         )
     return org
 
