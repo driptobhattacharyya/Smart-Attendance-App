@@ -15,6 +15,7 @@ import { Timesheets } from "./pages/Timesheets";
 import { Requests } from "./pages/Requests";
 import { People } from "./pages/People";
 import { DeskDevices } from "./pages/DeskDevices";
+import { Integrations } from "./pages/Integrations";
 import { Settings } from "./pages/Settings";
 import { AuditLog } from "./pages/AuditLog";
 import { Account } from "./pages/Account";
@@ -120,6 +121,14 @@ export function App() {
                   element={
                     <Guard any={[P.orgManage]}>
                       <Settings />
+                    </Guard>
+                  }
+                />
+                <Route
+                  path="integrations"
+                  element={
+                    <Guard any={[P.orgManage]}>
+                      <Integrations />
                     </Guard>
                   }
                 />

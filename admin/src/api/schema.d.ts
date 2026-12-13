@@ -591,6 +591,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Api Keys */
+        get: operations["list_api_keys_api_v1_integrations_api_keys_get"];
+        put?: never;
+        /** Create Api Key */
+        post: operations["create_api_key_api_v1_integrations_api_keys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/api-keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke Api Key */
+        delete: operations["revoke_api_key_api_v1_integrations_api_keys__key_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/internal/jobs/close-stale-sessions": {
         parameters: {
             query?: never;
@@ -660,6 +695,24 @@ export interface paths {
         patch: operations["patch_org_api_v1_org_patch"];
         trace?: never;
     };
+    "/api/v1/orgs/current/attendance-lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Attendance Lock */
+        get: operations["get_attendance_lock_api_v1_orgs_current_attendance_lock_get"];
+        /** Put Attendance Lock */
+        put: operations["put_attendance_lock_api_v1_orgs_current_attendance_lock_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/signup": {
         parameters: {
             query?: never;
@@ -689,6 +742,23 @@ export interface paths {
         put?: never;
         /** Create Person */
         post: operations["create_person_api_v1_people_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/people/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Bulk Sync People */
+        put: operations["bulk_sync_people_api_v1_people_bulk_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1162,6 +1232,85 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ApiKeyCreated */
+        ApiKeyCreated: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Created By
+             * Format: uuid
+             */
+            created_by: string;
+            /** Expires At */
+            expires_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /** Permissions */
+            permissions: string[];
+            /** Prefix */
+            prefix: string;
+            /** Revoked At */
+            revoked_at: string | null;
+            /**
+             * Token
+             * @description Shown only in this response; store it now.
+             */
+            token: string;
+        };
+        /** ApiKeyIn */
+        ApiKeyIn: {
+            /** Expires At */
+            expires_at?: string | null;
+            /** Name */
+            name: string;
+            /** Permissions */
+            permissions: ("people.manage" | "attendance.view.org" | "reports.export" | "integrations.read")[];
+        };
+        /** ApiKeyOut */
+        ApiKeyOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Created By
+             * Format: uuid
+             */
+            created_by: string;
+            /** Expires At */
+            expires_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /** Permissions */
+            permissions: string[];
+            /** Prefix */
+            prefix: string;
+            /** Revoked At */
+            revoked_at: string | null;
+        };
+        /** AttendanceLockIn */
+        AttendanceLockIn: {
+            /** Locked Through */
+            locked_through: string | null;
+        };
         /** AuditOut */
         AuditOut: {
             /** Action */
@@ -1216,6 +1365,71 @@ export interface components {
             challenge_token: string;
             /** Frames */
             frames: string[];
+        };
+        /** BulkError */
+        BulkError: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** BulkPeopleIn */
+        BulkPeopleIn: {
+            /** People */
+            people: components["schemas"]["BulkPerson"][];
+            /**
+             * Send Invites
+             * @default false
+             */
+            send_invites: boolean;
+        };
+        /** BulkPeopleOut */
+        BulkPeopleOut: {
+            /** Results */
+            results: components["schemas"]["BulkResult"][];
+        };
+        /**
+         * BulkPerson
+         * @description One HRMS row. An omitted optional field leaves the stored value alone; null clears
+         *     phone, department, office and manager.
+         */
+        BulkPerson: {
+            /** Active */
+            active?: boolean | null;
+            /** Department */
+            department?: string | null;
+            /**
+             * Email
+             * Format: email
+             */
+            email: string;
+            /** Employee Code */
+            employee_code?: string | null;
+            /** External Id */
+            external_id: string;
+            /** Manager External Id */
+            manager_external_id?: string | null;
+            /** Name */
+            name: string;
+            /** Office */
+            office?: string | null;
+            /** Phone */
+            phone?: string | null;
+            /** Role Key */
+            role_key?: string | null;
+        };
+        /** BulkResult */
+        BulkResult: {
+            error?: components["schemas"]["BulkError"] | null;
+            /** External Id */
+            external_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "created" | "updated" | "unchanged" | "error";
+            /** User Id */
+            user_id?: string | null;
         };
         /** ChangePasswordIn */
         ChangePasswordIn: {
@@ -1804,6 +2018,8 @@ export interface components {
         };
         /** OrgOut */
         OrgOut: {
+            /** Attendance Locked Through */
+            attendance_locked_through: string | null;
             /** Consent Version */
             consent_version: number;
             /**
@@ -1848,6 +2064,13 @@ export interface components {
             settings?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** Page[ApiKeyOut] */
+        Page_ApiKeyOut_: {
+            /** Items */
+            items: components["schemas"]["ApiKeyOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
         };
         /** Page[AuditOut] */
         Page_AuditOut_: {
@@ -2191,6 +2414,8 @@ export interface components {
             email: string;
             /** Employee Code */
             employee_code?: string | null;
+            /** External Id */
+            external_id?: string | null;
             /** Manager Id */
             manager_id?: string | null;
             /** Name */
@@ -2221,6 +2446,8 @@ export interface components {
             email: string;
             /** Employee Code */
             employee_code: string;
+            /** External Id */
+            external_id: string | null;
             /**
              * Id
              * Format: uuid
@@ -2252,6 +2479,8 @@ export interface components {
             email?: string | null;
             /** Employee Code */
             employee_code?: string | null;
+            /** External Id */
+            external_id?: string | null;
             /** Manager Id */
             manager_id?: string | null;
             /** Name */
@@ -2385,6 +2614,8 @@ export interface components {
             email: string;
             /** Employee Code */
             employee_code: string;
+            /** External Id */
+            external_id: string | null;
             /**
              * Face Enrolled
              * @default false
@@ -3479,6 +3710,100 @@ export interface operations {
             };
         };
     };
+    list_api_keys_api_v1_integrations_api_keys_get: {
+        parameters: {
+            query?: {
+                limit?: number | null;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ApiKeyOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_api_key_api_v1_integrations_api_keys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiKeyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_api_key_api_v1_integrations_api_keys__key_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     close_stale_sessions_api_v1_internal_jobs_close_stale_sessions_post: {
         parameters: {
             query?: never;
@@ -3629,6 +3954,59 @@ export interface operations {
             };
         };
     };
+    get_attendance_lock_api_v1_orgs_current_attendance_lock_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttendanceLockIn"];
+                };
+            };
+        };
+    };
+    put_attendance_lock_api_v1_orgs_current_attendance_lock_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttendanceLockIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     signup_api_v1_orgs_signup_post: {
         parameters: {
             query?: never;
@@ -3671,6 +4049,7 @@ export interface operations {
                 office_id?: string | null;
                 manager_id?: string | null;
                 role_key?: string | null;
+                external_id?: string | null;
                 limit?: number | null;
                 cursor?: string | null;
             };
@@ -3720,6 +4099,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bulk_sync_people_api_v1_people_bulk_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkPeopleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkPeopleOut"];
                 };
             };
             /** @description Validation Error */

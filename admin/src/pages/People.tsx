@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Building, Mail, Pencil, Trash2, UserPlus, Users } from "lucide-react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { Department, Office, User } from "../api/types";
 import { P, ROLE_OPTIONS, roleLabel } from "../api/types";
 import { departmentName, officeName, useDebounced, useDepartments, useOffices, usePeopleList, usePeopleNames } from "../lib/queries";
@@ -189,6 +189,7 @@ export function People() {
                           <p className="truncate font-medium">{u.name}</p>
                           <p className="max-w-52 truncate text-xs text-muted sm:max-w-none">
                             {u.employee_code} · {u.email}
+                            {u.external_id ? ` · HRMS ${u.external_id}` : ""}
                           </p>
                         </div>
                       </div>
@@ -297,12 +298,19 @@ function ErrorBanner({ children }: { children: string | null }) {
   );
 }
 
+/** An HRMS ID clash belongs on its field; anything else goes in the banner. */
+function onSaveError(e: Error, setError: (m: string) => void, setExtError: (m: string) => void) {
+  if (e instanceof ApiError && e.code === "external_id_taken") setExtError("Another person already has this HRMS ID.");
+  else setError(e.message);
+}
+
 function InviteDialog({ offices, departments, onClose }: { offices: Office[]; departments: Department[]; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [f, setF] = useState({ name: "", email: "", employee_code: "", phone: "", role_key: "employee", office_id: offices[0]?.id ?? "", department_id: "" });
+  const [f, setF] = useState({ name: "", email: "", employee_code: "", external_id: "", phone: "", role_key: "employee", office_id: offices[0]?.id ?? "", department_id: "" });
   const [manager, setManager] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [extError, setExtError] = useState<string | null>(null);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((s) => ({ ...s, [k]: v }));
 
   const m = useMutation({
@@ -313,6 +321,7 @@ function InviteDialog({ offices, departments, onClose }: { offices: Office[]; de
           name: f.name.trim(),
           email: f.email.trim(),
           employee_code: f.employee_code.trim() || undefined,
+          external_id: f.external_id.trim() || null,
           phone: f.phone.trim() || undefined,
           role_key: f.role_key,
           office_id: f.office_id || undefined,
@@ -325,7 +334,7 @@ function InviteDialog({ offices, departments, onClose }: { offices: Office[]; de
       invalidatePeople(qc);
       onClose();
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => onSaveError(e, setError, setExtError),
   });
 
   return (
@@ -349,6 +358,7 @@ function InviteDialog({ offices, departments, onClose }: { offices: Office[]; de
         onSubmit={(e: FormEvent) => {
           e.preventDefault();
           setError(null);
+          setExtError(null);
           m.mutate();
         }}
       >
@@ -365,6 +375,9 @@ function InviteDialog({ offices, departments, onClose }: { offices: Office[]; de
         </Field>
         <Field label="Employee ID (optional)" hint="Left blank, one is generated.">
           {(p) => <Input {...p} value={f.employee_code} onChange={(e) => set("employee_code", e.target.value)} maxLength={40} />}
+        </Field>
+        <Field label="HRMS ID (optional)" hint="The ID your HR or payroll system uses for this person." error={extError}>
+          {(p) => <Input {...p} value={f.external_id} onChange={(e) => set("external_id", e.target.value)} maxLength={80} />}
         </Field>
         <Field label="Role" hint={ROLE_OPTIONS.find((r) => r.key === f.role_key)?.hint}>
           {(p) => <RoleSelect id={p.id} value={f.role_key} onChange={(v) => set("role_key", v)} />}
@@ -406,6 +419,7 @@ function EditDialog({
     name: user.name,
     email: user.email,
     employee_code: user.employee_code,
+    external_id: user.external_id ?? "",
     phone: user.phone ?? "",
     role_key: user.role_key,
     office_id: user.office_id ?? "",
@@ -413,6 +427,7 @@ function EditDialog({
   });
   const [manager, setManager] = useState<string | null>(user.manager_id);
   const [error, setError] = useState<string | null>(null);
+  const [extError, setExtError] = useState<string | null>(null);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((s) => ({ ...s, [k]: v }));
   const ownerLocked = user.role_key === "owner" && !can(P.orgManage);
 
@@ -422,6 +437,7 @@ function EditDialog({
       if (f.name.trim() !== user.name) body.name = f.name.trim();
       if (f.email.trim() !== user.email) body.email = f.email.trim();
       if (f.employee_code.trim() !== user.employee_code) body.employee_code = f.employee_code.trim();
+      if ((f.external_id.trim() || null) !== user.external_id) body.external_id = f.external_id.trim() || null;
       if ((f.phone.trim() || null) !== user.phone) body.phone = f.phone.trim() || null;
       if (f.role_key !== user.role_key) body.role_key = f.role_key;
       if ((f.office_id || null) !== user.office_id) body.office_id = f.office_id || null;
@@ -434,7 +450,7 @@ function EditDialog({
       invalidatePeople(qc);
       onClose();
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => onSaveError(e, setError, setExtError),
   });
 
   const action = useMutation({
@@ -472,6 +488,7 @@ function EditDialog({
         onSubmit={(e: FormEvent) => {
           e.preventDefault();
           setError(null);
+          setExtError(null);
           save.mutate();
         }}
       >
@@ -483,6 +500,9 @@ function EditDialog({
         <Field label="Full name">{(p) => <Input {...p} value={f.name} onChange={(e) => set("name", e.target.value)} required maxLength={120} />}</Field>
         <Field label="Employee ID">
           {(p) => <Input {...p} value={f.employee_code} onChange={(e) => set("employee_code", e.target.value)} required maxLength={40} />}
+        </Field>
+        <Field label="HRMS ID" hint="The ID your HR or payroll system uses for this person." error={extError}>
+          {(p) => <Input {...p} value={f.external_id} onChange={(e) => set("external_id", e.target.value)} maxLength={80} />}
         </Field>
         <Field label="Email" hint={user.status === "invited" ? "Fixing a typo? Save, then resend the invitation." : undefined}>
           {(p) => <Input {...p} type="email" value={f.email} onChange={(e) => set("email", e.target.value)} required />}
