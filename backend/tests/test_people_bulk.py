@@ -384,3 +384,13 @@ async def test_bulk_takes_the_payroll_lock_before_the_organization_row(org, clie
     assert org_locks and advisory < min(org_locks)
     # A weak row lock: inserts that reference the organization (check-ins, logins) go on.
     assert all("FOR NO KEY UPDATE" in seen[i] for i in org_locks)
+
+
+async def test_nul_byte_in_bulk_row_is_rejected(org, client):
+    h = org.owner_headers
+    r = await client.put(URL, json={"people": [row(1, name="Bad\x00")]}, headers=h)
+    assert r.status_code == 422, r.text
+    r = await client.put(URL, json={"people": [row(1, department="Sa\x00les")]}, headers=h)
+    assert r.status_code == 422, r.text
+    r = await client.put(URL, json={"people": [row(1, phone="12\x003")]}, headers=h)
+    assert r.status_code == 422, r.text
