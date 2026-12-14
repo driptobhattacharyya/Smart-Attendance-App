@@ -1,6 +1,7 @@
 """Check-in / heartbeat / check-out through the HTTP API: happy paths and every rejection code."""
 
 import asyncio
+import json
 import uuid
 
 import pytest
@@ -229,7 +230,7 @@ async def test_remote_needs_wfh_module_and_approval(world, client, clock):
     r = await check_in(client, world, "emp1", verify=False, json=body)
     assert r.status_code == 201, r.text
     assert r.json()["session"]["mode"] == "remote" and "remote" in r.json()["today"]["flags"]
-    # remote heartbeats never need a location
+    # remote heartbeats do not need a location
     hb = await client.post(f"{API}/attendance/heartbeat", json={}, headers=world.headers["emp1"])
     assert hb.json()["state"] == "present" and hb.json()["reason"] == "remote"
 
@@ -255,6 +256,97 @@ async def test_remote_still_requires_face(world, client):
     assert err(r) == "face_required"
     r = await check_in(client, world, "emp1", json={"mode": "remote"})
     assert r.status_code == 201  # wfh_weekdays needs no request
+
+
+async def _remote_world(world, client):
+    """wfh on and every weekday a WFH day, so emp1 may check in remote."""
+    await client.patch(f"{API}/org", json={"modules": {"wfh": True}}, headers=world.owner_headers)
+    today = (await client.get(f"{API}/attendance/status", headers=world.headers["emp1"])).json()[
+        "today"
+    ]["day"]
+    r = await client.post(
+        f"{API}/attendance/policies",
+        json={
+            "effective_from": today,
+            "rules": {"wfh_weekdays": list(range(7)), "work_start": "00:00", "work_end": "23:59"},
+        },
+        headers=world.owner_headers,
+    )
+    assert r.status_code == 201, r.text
+
+
+async def _remote_in(client, world, **body):
+    return await check_in(client, world, "emp1", verify=False, json={"mode": "remote", **body})
+
+
+async def test_remote_location_checks(world, client, clock):
+    await _remote_world(world, client)
+    stale = loc(captured_at="2000-01-01T00:00:00Z")
+    for bad, code in (
+        (loc(mock=True), "mock_location"),
+        (loc(accuracy_m=250), "location_inaccurate"),
+        (stale, "location_stale"),
+    ):
+        r = await check_in(client, world, "emp1", json={"mode": "remote", "location": bad})
+        assert (r.status_code, err(r)) == (403, code)
+    # a location far from the office is fine: no geofence for remote
+    far = loc(HQ["lat"] + 1, HQ["lon"])
+    r = await check_in(client, world, "emp1", json={"mode": "remote", "location": far})
+    assert r.status_code == 201, r.text
+
+
+async def test_remote_without_location_still_succeeds(world, client, owner_conn):
+    await _remote_world(world, client)
+    r = await check_in(client, world, "emp1", json={"mode": "remote", "location": None})
+    assert r.status_code == 201, r.text
+    p = json.loads(
+        await owner_conn.fetchval(
+            "SELECT payload FROM attendance_events WHERE type='remote_check_in'"
+        )
+    )
+    assert "location" not in p
+
+
+async def test_remote_check_in_records_location_and_rooted_is_blocked(world, client, owner_conn):
+    await _remote_world(world, client)
+    dev = {"device": {"platform": "android", "app_version": "1.0", "rooted": True}}
+    r = await check_in(client, world, "emp1", json={"mode": "remote", **dev})
+    assert err(r) == "rooted_device"
+    r = await _remote_in(client, world, location=loc())
+    assert r.status_code == 201, r.text
+    p = json.loads(
+        await owner_conn.fetchval(
+            "SELECT payload FROM attendance_events WHERE type='remote_check_in'"
+        )
+    )
+    assert p["location"]["lat"] == HQ["lat"] and "distance_m" not in p["location"]
+
+
+async def test_remote_heartbeat_evidence(world, client, owner_conn):
+    await _remote_world(world, client)
+    assert (await check_in(client, world, "emp1", json={"mode": "remote"})).status_code == 201
+    # unreliable fix and no location keep the session
+    for body in ({"location": loc(accuracy_m=500)}, {"location": None}):
+        r = await heartbeat(client, world, "emp1", json=body)
+        assert r.json()["state"] == "present" and r.json()["checked_in"] is True
+    r = await heartbeat(client, world, "emp1", json={"location": loc(HQ["lat"] + 1, HQ["lon"])})
+    assert r.json()["state"] == "present" and r.json()["reason"] == "remote"
+    # mock location closes the session and is audited, as in the office
+    r = await heartbeat(client, world, "emp1", json={"location": loc(mock=True)})
+    assert r.json()["state"] == "outside" and r.json()["reason"] == "mock_location"
+    audit = (
+        await client.get(f"{API}/audit?action=attendance.rejected", headers=world.owner_headers)
+    ).json()["items"]
+    assert audit and audit[0]["after"]["code"] == "mock_location"
+    assert "auto_check_out" in await event_types(owner_conn, world.users["emp1"]["id"])
+
+
+async def test_remote_heartbeat_rooted_device_closes(world, client):
+    await _remote_world(world, client)
+    assert (await check_in(client, world, "emp1", json={"mode": "remote"})).status_code == 201
+    dev = {"platform": "android", "app_version": "1.0", "rooted": True}
+    r = await heartbeat(client, world, "emp1", json={"device": dev})
+    assert r.json()["state"] == "outside" and r.json()["reason"] == "rooted_device"
 
 
 # ---------------------------------------------------------------------------- heartbeat
