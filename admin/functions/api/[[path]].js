@@ -29,8 +29,15 @@ export async function onRequest({ request, env }) {
   headers.set("X-Forwarded-Host", incoming.host);
   headers.set("X-Forwarded-Proto", incoming.protocol.replace(":", ""));
   const clientIp = request.headers.get("cf-connecting-ip");
-  if (clientIp) headers.set("X-Forwarded-For", clientIp);
-  else headers.delete("x-forwarded-for");
+  // The backend reads CF-Connecting-IP (trusted only because X-Origin-Auth is valid); set it
+  // explicitly so it never depends on what the runtime copied from the incoming request.
+  if (clientIp) {
+    headers.set("X-Forwarded-For", clientIp);
+    headers.set("CF-Connecting-IP", clientIp);
+  } else {
+    headers.delete("x-forwarded-for");
+    headers.delete("cf-connecting-ip");
+  }
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   const upstream = await fetch(target, {

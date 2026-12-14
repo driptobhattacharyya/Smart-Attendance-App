@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from ..core.errors import forbidden, unauthorized
 from ..core.security import AccessClaims, PasswordHasher, decode_access_token
 from ..integrations.keys_system import API_KEY_PREFIX, invalid_api_key, resolve_api_key
 from ..integrations.models import ApiKey, live_key
+from ..origin_auth import ORIGIN_VERIFIED
 from ..people.models import User
 from ..tenancy.models import Organization, Role
 from .models import AuthSession, Consent
@@ -101,6 +103,14 @@ class Ctx:
 
 
 def client_ip(request: Request) -> str | None:
+    """The caller's address. Behind the Cloudflare proxy the socket peer is the proxy, so the
+    proxy's ``CF-Connecting-IP`` is used, but only on a request that passed origin auth (the
+    middleware sets the flag); a direct caller can write any header it likes."""
+    if request.scope.get("state", {}).get(ORIGIN_VERIFIED):
+        try:
+            return str(ipaddress.ip_address(request.headers.get("cf-connecting-ip", "").strip()))
+        except ValueError:
+            pass
     return request.client.host if request.client else None
 
 
@@ -195,7 +205,7 @@ async def authenticate(
     token = credentials.credentials
     is_key = token.startswith(API_KEY_PREFIX)
     if is_key:
-        key_id, org_id = await resolve_api_key(database, token)
+        key_id, org_id = await resolve_api_key(database, token, client_ip(request))
     else:
         claims = decode_access_token(settings, token)
         org_id = claims.org_id

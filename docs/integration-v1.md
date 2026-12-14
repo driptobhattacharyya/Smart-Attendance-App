@@ -19,7 +19,7 @@ An integration needs four things, none of which existed before this work:
 4. A guarantee that numbers already handed to payroll do not change afterwards (period lock).
 
 Out of scope for v1, on purpose: SSO/SCIM, leave types and balances, importing leave from the
-HRMS, per-vendor connectors, OAuth client credentials, rate limiting per key. Leave approved inside
+HRMS, per-vendor connectors, OAuth client credentials, rate limiting per key (there is no per-key limit on valid calls; failed key lookups are limited per address, see section 2). Leave approved inside
 Attendify keeps working as today.
 
 ## Conventions
@@ -52,6 +52,14 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   its organization with the system session (the same pattern desk devices use), then opens the
   normal tenant session. A revoked, expired or unknown key is a 401 `invalid_api_key`; a suspended
   organization is the same 403 as for users.
+- Guessing limit: this is a per-address limit on failures, not a per-key limit. After 20 failed key
+  lookups from one client address in 15 minutes, that address gets `429 rate_limited` with
+  `Retry-After: 900` on every key request, valid keys included, until the window passes. Failures
+  are counted in `auth_attempts` (Postgres) and purged by the daily retention job after a day;
+  refused requests are not counted. A valid key from another address is unaffected. Two callers
+  behind the same address (one office NAT) share the count: one that keeps sending a revoked key
+  can lock the other out for up to 15 minutes. The address is `CF-Connecting-IP`, trusted only on
+  requests that carry a valid `X-Origin-Auth`.
 - The request context for a key has `principal.kind == "api_key"`, `principal.user_id` set to the
   key's id, and the key's own permission list. Audit rows written under a key carry
   `actor_kind = 'api_key'` (the check constraint on `audit_log.actor_kind` is widened) and the key

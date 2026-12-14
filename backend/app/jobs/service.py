@@ -27,6 +27,7 @@ from ..attendance.store import (
     open_session_query,
     recompute_days,
 )
+from ..auth.models import AuthAttempt
 from ..core.config import Settings
 from ..core.db import Database
 from ..core.idempotency import purge_expired
@@ -145,6 +146,9 @@ async def retention(database: Database, settings: Settings) -> dict[str, Any]:
                 undelivered.rowcount or 0
             )
             totals["keys_deleted"] += await purge_expired(s)
+    async with database.system_session() as s:
+        # The rate-limit ledger (login, forgot, API key failures); every window is minutes long.
+        await s.execute(delete(AuthAttempt).where(AuthAttempt.at < now - timedelta(days=1)))
     return totals
 
 

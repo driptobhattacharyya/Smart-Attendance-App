@@ -9,6 +9,7 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.routing import APIRoute, iter_route_contexts
 
@@ -18,6 +19,7 @@ from app.rbac.permissions import API_KEY_PERMISSIONS
 from .attendance.helpers import check_in, make_office, ready
 
 API = "/api/v1"
+JOB = {"X-Internal-Job-Secret": "job-secret-for-tests"}
 
 # Every route an API key may call. Adding one is a security decision: audit the code path for
 # ``ctx.user_id`` / "the caller's own record" first (see rbac.deps), then list it here.
@@ -603,3 +605,119 @@ async def test_requests_can_revoke_a_key_but_never_rewrite_one(org, client, clus
         await conn.close()
     r = await client.delete(f"{API}/integrations/api-keys/{key['id']}", headers=org.owner_headers)
     assert r.status_code == 204
+
+
+# ------------------------------------------------------------------------- guessed tokens
+
+BAD = "atk_" + "x" * 43
+
+
+async def _guess(c, n, ip=None, token=BAD):
+    headers = {"Authorization": f"Bearer {token}"}
+    if ip:
+        headers["CF-Connecting-IP"] = ip
+    return [(await c.get(f"{API}/org", headers=headers)).status_code for _ in range(n)]
+
+
+async def _proxied_client(cluster, monkeypatch, secret="s3cret-value"):
+    from app.main import create_app
+
+    from .conftest import make_settings
+
+    monkeypatch.setenv("ORIGIN_SECRET", secret)
+    application = create_app(make_settings(cluster))
+    return application, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application), base_url="http://t"
+    )
+
+
+async def test_failed_key_guesses_are_refused_after_the_limit(org, client, owner_conn):
+    key = await make_key(org, client)
+    assert await _guess(client, 20) == [401] * 20
+    r = await client.get(f"{API}/org", headers={"Authorization": "Bearer atk_short"})
+    assert r.status_code == 429 and error_code(r) == "rate_limited"
+    assert r.headers["Retry-After"] == "900"
+    # Same address, valid key: refused too (else the right guess would get through).
+    assert (await client.get(f"{API}/org", headers=auth(key))).status_code == 429
+    # Refused requests add no rows, so the table cannot be grown past the limit.
+    assert (
+        await owner_conn.fetchval("SELECT count(*) FROM auth_attempts WHERE kind = 'api_key'") == 20
+    )
+    # Users' tokens are not limited by this.
+    assert (await client.get(f"{API}/org", headers=org.owner_headers)).status_code == 200
+
+
+async def test_valid_keys_from_other_addresses_survive_a_blocked_address(
+    org, cluster, monkeypatch, owner_conn
+):
+    application, c = await _proxied_client(cluster, monkeypatch)
+    async with c:
+        proxy = {"X-Origin-Auth": "s3cret-value"}
+        r = await c.post(
+            f"{API}/integrations/api-keys",
+            json={"name": "HRMS", "permissions": ["people.manage"]},
+            headers={**org.owner_headers, **proxy},
+        )
+        assert r.status_code == 201, r.text
+        good = {"Authorization": f"Bearer {r.json()['token']}", **proxy}
+        bad = {"Authorization": f"Bearer {BAD}", **proxy}
+        for _ in range(20):
+            await c.get(f"{API}/org", headers={**bad, "CF-Connecting-IP": "203.0.113.9"})
+        r = await c.get(f"{API}/org", headers={**good, "CF-Connecting-IP": "203.0.113.9"})
+        assert r.status_code == 429
+        r = await c.get(f"{API}/people", headers={**good, "CF-Connecting-IP": "198.51.100.7"})
+        assert r.status_code == 200
+        keys = await owner_conn.fetch("SELECT key FROM auth_attempts WHERE kind = 'api_key'")
+        assert {k["key"] for k in keys} == {"ip:203.0.113.9"}
+    await application.state.db.dispose()
+
+
+async def test_client_ip_trusts_the_proxy_header_only_after_origin_auth(
+    org, cluster, monkeypatch, owner_conn
+):
+    application, c = await _proxied_client(cluster, monkeypatch)
+    async with c:
+        proxy = {"X-Origin-Auth": "s3cret-value", "CF-Connecting-IP": "203.0.113.9"}
+        r = await c.post(
+            f"{API}/auth/login",
+            json={"email": "nobody@example.com", "password": "wrong-password-1"},
+            headers=proxy,
+        )
+        assert r.status_code == 401
+        # A garbage header from the proxy falls back to the socket address.
+        await c.post(
+            f"{API}/auth/login",
+            json={"email": "nobody@example.com", "password": "wrong-password-1"},
+            headers={**proxy, "CF-Connecting-IP": "not-an-ip"},
+        )
+        keys = {r["key"] for r in await owner_conn.fetch("SELECT key FROM auth_attempts")}
+        assert "ip:203.0.113.9" in keys and "ip:127.0.0.1" in keys
+    await application.state.db.dispose()
+
+    # No ORIGIN_SECRET configured (or a request that skipped origin auth): the header is ignored.
+    application, c = await _proxied_client(cluster, monkeypatch, secret="")
+    async with c:
+        await _guess(c, 1, ip="203.0.113.77")
+        keys = {r["key"] for r in await owner_conn.fetch("SELECT key FROM auth_attempts")}
+        assert "ip:203.0.113.77" not in keys and "ip:127.0.0.1" in keys
+    await application.state.db.dispose()
+
+
+async def test_retention_purges_old_ledger_rows(cluster, owner_conn):
+    from app.main import create_app
+
+    from .conftest import make_settings
+
+    application = create_app(
+        make_settings(cluster, internal_job_secret=JOB["X-Internal-Job-Secret"])
+    )
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://t")
+    await owner_conn.execute(
+        "INSERT INTO auth_attempts (kind, key, at) VALUES "
+        "('api_key', 'ip:1.1.1.1', now() - interval '2 days'), ('api_key', 'ip:1.1.1.1', now())"
+    )
+    r = await client.post(f"{API}/internal/jobs/retention", headers=JOB)
+    assert r.status_code == 200
+    assert await owner_conn.fetchval("SELECT count(*) FROM auth_attempts") == 1
+    await client.aclose()
+    await application.state.db.dispose()
