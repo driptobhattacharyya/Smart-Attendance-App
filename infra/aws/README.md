@@ -113,18 +113,22 @@ the same VPC, Supabase/Neon PrivateLink).
 ## Scheduled jobs
 
 `template.yaml` creates an EventBridge **Connection** (API key header `X-Internal-Job-Secret`,
-value `InternalJobSecret`), three **API destinations** and three **rules** that call the Function URL:
+value `InternalJobSecret`), four **API destinations** and four **rules** that call the Function URL:
 
 | Rule | Schedule | Endpoint |
 |---|---|---|
 | `attendify-api-close-stale-sessions` | every 5 minutes | `POST /api/v1/internal/jobs/close-stale-sessions` |
 | `attendify-api-deliver-webhooks` | every minute | `POST /api/v1/internal/jobs/deliver-webhooks` |
 | `attendify-api-retention` | daily 21:30 UTC | `POST /api/v1/internal/jobs/retention` |
+| `attendify-api-recompute` | daily 22:00 UTC | `POST /api/v1/internal/jobs/recompute` |
 
 The job paths are exempt from the `X-Origin-Auth` check and are protected by the job secret alone
 (constant-time compare; `503 jobs_disabled` when `INTERNAL_JOB_SECRET` is empty). The `recompute`
-job (`POST /api/v1/internal/jobs/recompute` with `{start, end, org_id?, user_id?}`) is run by hand
-after a policy or office change, for example:
+rule sends `{}`, which the endpoint reads as the last 3 UTC days (today and the two before), so
+absences are materialised daily. The whole range runs in one request and must finish inside
+Lambda's 30 seconds; a large installation should instead call it per `org_id`. After a policy or
+office change, run it by hand with an explicit range `{start, end, org_id?, user_id?}` (at most
+93 days), for example:
 
 ```bash
 curl -X POST "$URL/api/v1/internal/jobs/recompute" -H "X-Internal-Job-Secret: $INTERNAL_JOB_SECRET" \

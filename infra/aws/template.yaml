@@ -154,6 +154,15 @@ Resources:
       InvocationEndpoint: !Sub "${ApiFunctionUrl.FunctionUrl}api/v1/internal/jobs/deliver-webhooks"
       InvocationRateLimitPerSecond: 1
 
+  RecomputeDestination:
+    Type: AWS::Events::ApiDestination
+    Properties:
+      Name: !Sub "${AWS::StackName}-recompute"
+      ConnectionArn: !GetAtt JobsConnection.Arn
+      HttpMethod: POST
+      InvocationEndpoint: !Sub "${ApiFunctionUrl.FunctionUrl}api/v1/internal/jobs/recompute"
+      InvocationRateLimitPerSecond: 1
+
   JobsInvokeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -175,6 +184,7 @@ Resources:
                   - !GetAtt CloseStaleDestination.Arn
                   - !GetAtt RetentionDestination.Arn
                   - !GetAtt DeliverWebhooksDestination.Arn
+                  - !GetAtt RecomputeDestination.Arn
 
   CloseStaleRule:
     Type: AWS::Events::Rule
@@ -220,6 +230,21 @@ Resources:
           Input: "{}"
           RetryPolicy:
             MaximumRetryAttempts: 2
+
+  RecomputeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "${AWS::StackName}-recompute"
+      Description: Rebuild attendance days for the last 3 UTC days, materialising absences (daily)
+      ScheduleExpression: cron(0 22 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: recompute
+          Arn: !GetAtt RecomputeDestination.Arn
+          RoleArn: !GetAtt JobsInvokeRole.Arn
+          Input: "{}" # the endpoint defaults an empty body to the last 3 UTC days
+          RetryPolicy:
+            MaximumRetryAttempts: 0 # idempotent; tomorrow's run covers today, so no overlapping retry
 
 Outputs:
   FunctionUrl:

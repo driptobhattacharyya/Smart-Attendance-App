@@ -143,6 +143,8 @@ class Settings(BaseSettings):
             raise RuntimeError("Set DATA_KEY (base64 of 32 random bytes) outside development")
         if self.email_backend == "console":
             raise RuntimeError("Set EMAIL_BACKEND=smtp outside development: console logs links")
+        if not self.smtp_host:
+            raise RuntimeError("Set SMTP_HOST outside development: invites and resets need mail")
 
 
 @lru_cache

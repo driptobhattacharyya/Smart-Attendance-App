@@ -137,6 +137,9 @@ async def test_recompute_job_rebuilds_days_from_events(world, client, owner_conn
         "SELECT count(*) FROM attendance_days WHERE status IN ('absent','weekend')"
     )
     assert absent > 0  # past days materialised for everybody
+    sched = await client.post(f"{API}/internal/jobs/recompute", json={}, headers=JOB)
+    assert sched.status_code == 200 and sched.json()["days"] == 3  # the scheduled `{}` body
+    assert (await client.post(f"{API}/internal/jobs/recompute", headers=JOB)).status_code == 200
     bad = await client.post(
         f"{API}/internal/jobs/recompute",
         json={"start": "2026-01-01", "end": "2026-12-31"},
