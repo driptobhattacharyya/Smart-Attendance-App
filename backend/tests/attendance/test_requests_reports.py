@@ -1,12 +1,13 @@
 import asyncio
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from .helpers import API, check_in, event_types, heartbeat, loc
 
 pytestmark = pytest.mark.asyncio
-TODAY = date.today()
+TODAY = datetime.now(UTC).date()  # the test office is in UTC, the machine may not be
 
 
 def err(r):
@@ -533,8 +534,9 @@ async def test_csv_export_is_formula_safe_and_local_time(world, client, owner_co
     )
     await check_in(client, world, "emp1")
     await client.post(f"{API}/attendance/check-out", json={}, headers=world.headers["emp1"])
+    day = datetime.now(ZoneInfo("Asia/Kolkata")).date()  # this office's day, not UTC's
     r = await client.get(
-        f"{API}/reports/export.csv?start={TODAY}&end={TODAY}", headers=world.headers["boss"]
+        f"{API}/reports/export.csv?start={day}&end={day}", headers=world.headers["boss"]
     )
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     assert "attachment" in r.headers["content-disposition"]

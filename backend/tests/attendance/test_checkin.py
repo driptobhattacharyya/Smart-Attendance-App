@@ -501,12 +501,12 @@ async def _proximity_world(world, client, **policy):
         json={"modules": {"proximity": True, "desk_app": True}},
         headers=world.owner_headers,
     )
-    from datetime import date
+    from datetime import UTC, datetime
 
     rules = {"require_proximity": True, "work_start": "00:00", "work_end": "23:59", **policy}
     r = await client.post(
         f"{API}/attendance/policies",
-        json={"effective_from": date.today().isoformat(), "rules": rules},
+        json={"effective_from": datetime.now(UTC).date().isoformat(), "rules": rules},
         headers=world.owner_headers,
     )
     assert r.status_code == 201, r.text

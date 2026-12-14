@@ -3,7 +3,7 @@
 import json
 import time
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import httpx
@@ -120,7 +120,7 @@ async def test_recompute_job_rebuilds_days_from_events(world, client, owner_conn
     await owner_conn.execute("DELETE FROM attendance_days")
     # employed for a while: a day before someone existed never gets a row
     await owner_conn.execute("UPDATE users SET created_at = now() - interval '5 days'")
-    today = date.today()
+    today = datetime.now(UTC).date()  # office day, not the machine's
     r = await client.post(
         f"{API}/internal/jobs/recompute",
         json={"start": str(today - timedelta(days=3)), "end": str(today)},
