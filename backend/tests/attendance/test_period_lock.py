@@ -687,3 +687,23 @@ async def test_a_locked_csv_keeps_its_office_after_the_office_changes(world, cli
     r = await client.delete(f"{API}/places/offices/{pune['id']}", headers=world.owner_headers)
     assert r.status_code == 204, r.text
     assert await export_rows(client, world, day) == before
+
+
+async def test_dashboard_trend_counts_people_disabled_since(world, client, owner_conn):
+    three, one = days_ago(3), days_ago(1)
+    uid = world.users["emp2"]["id"]
+    await owner_conn.execute(
+        "UPDATE users SET created_at = $2 WHERE id = $1::uuid",
+        uid,
+        datetime.combine(three - timedelta(days=20), datetime.min.time(), UTC),
+    )
+    assert (await add_interval(client, world, three)).status_code == 201
+    await owner_conn.execute(
+        "UPDATE users SET status = 'disabled', disabled_at = $2 WHERE id = $1::uuid",
+        uid,
+        datetime.combine(one, datetime.min.time(), UTC) + timedelta(hours=12),
+    )
+    d = (await client.get(f"{API}/reports/dashboard", headers=world.headers["admin"])).json()
+    by_day = {x["date"]: x for x in d["daily"]}
+    assert by_day[str(three)]["people"] == 1 and by_day[str(three)]["worked_minutes"] > 0
+    assert by_day[str(today())]["people"] == 0  # after the disabling day: not counted
