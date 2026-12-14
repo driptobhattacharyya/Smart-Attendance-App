@@ -54,15 +54,15 @@ jobs:
         working-directory: admin
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+        env:
+          VITE_API_URL: /api
+      - run: bun run lint
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: admin/package-lock.json
-      - run: npm ci
-      - run: npm run build
-        env:
-          VITE_API_URL: /api
       - name: Check proxy function syntax
         run: node --check "functions/api/[[path]].js"
 

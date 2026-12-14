@@ -23,13 +23,9 @@ jobs:
         working-directory: admin
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: admin/package-lock.json
-      - run: npm ci
-      - run: npm run build
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
         env:
           VITE_API_URL: /api
       # Run from admin/ so Wrangler finds functions/ (the /api proxy) next to dist/.

@@ -1,6 +1,6 @@
 import type { components } from "./schema";
 
-/** Shapes generated from the backend OpenAPI (`npm run gen:api`), narrowed where the schema is loose. */
+/** Shapes generated from the backend OpenAPI (`bun run gen:api`), narrowed where the schema is loose. */
 type S = components["schemas"];
 
 export type User = S["UserOut"];
