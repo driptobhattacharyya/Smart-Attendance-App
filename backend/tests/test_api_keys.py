@@ -631,23 +631,79 @@ async def _proxied_client(cluster, monkeypatch, secret="s3cret-value"):
     )
 
 
-async def test_failed_key_guesses_are_refused_after_the_limit(org, client, owner_conn):
+async def test_over_the_limit_a_valid_key_works_and_a_bad_one_is_refused_unrecorded(
+    org, client, owner_conn
+):
     key = await make_key(org, client)
     assert await _guess(client, 20) == [401] * 20
-    r = await client.get(f"{API}/org", headers={"Authorization": "Bearer atk_short"})
-    assert r.status_code == 429 and error_code(r) == "rate_limited"
-    assert r.headers["Retry-After"] == "900"
-    # Same address, valid key: refused too (else the right guess would get through).
-    assert (await client.get(f"{API}/org", headers=auth(key))).status_code == 429
-    # Refused requests add no rows, so the table cannot be grown past the limit.
-    assert (
-        await owner_conn.fetchval("SELECT count(*) FROM auth_attempts WHERE kind = 'api_key'") == 20
-    )
+    count = "SELECT count(*) FROM auth_attempts WHERE kind = 'api_key'"
+    assert await owner_conn.fetchval(count) == 20
+    # Over the limit: a bad token (even a wrong-length one) is refused and adds no row.
+    for token in (BAD, "atk_short"):
+        r = await client.get(f"{API}/org", headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 429 and error_code(r) == "rate_limited"
+        assert 1 <= int(r.headers["Retry-After"]) <= 900
+    assert await owner_conn.fetchval(count) == 20
+    # The same address with a valid key still succeeds, and writes nothing.
+    assert (await client.get(f"{API}/org", headers=auth(key))).status_code == 200
+    assert await owner_conn.fetchval(count) == 20
     # Users' tokens are not limited by this.
     assert (await client.get(f"{API}/org", headers=org.owner_headers)).status_code == 200
 
 
-async def test_valid_keys_from_other_addresses_survive_a_blocked_address(
+async def test_failures_are_recorded_under_the_limit_wrong_length_included(org, client, owner_conn):
+    assert await _guess(client, 1, token="atk_short") == [401]
+    assert await _guess(client, 1) == [401]
+    assert (
+        await owner_conn.fetchval("SELECT count(*) FROM auth_attempts WHERE kind = 'api_key'") == 2
+    )
+
+
+async def test_retry_after_is_the_time_until_the_oldest_failure_ages_out(client, owner_conn):
+    await owner_conn.execute(
+        "INSERT INTO auth_attempts (kind, key, at) VALUES ('api_key', 'ip:127.0.0.1', "
+        "now() - interval '10 minutes')"
+    )
+    await owner_conn.execute(
+        "INSERT INTO auth_attempts (kind, key) SELECT 'api_key', 'ip:127.0.0.1' "
+        "FROM generate_series(1, 19)"
+    )
+    r = await client.get(f"{API}/org", headers={"Authorization": f"Bearer {BAD}"})
+    assert r.status_code == 429
+    assert 280 <= int(r.headers["Retry-After"]) <= 300
+
+
+async def test_ipv6_failures_are_counted_per_64_network(org, cluster, monkeypatch, owner_conn):
+    application, c = await _proxied_client(cluster, monkeypatch)
+    async with c:
+        proxy = {"X-Origin-Auth": "s3cret-value", "Authorization": f"Bearer {BAD}"}
+        for i in range(20):  # a different address in the same /64 each time
+            h = {**proxy, "CF-Connecting-IP": f"2001:db8:1:2::{i + 1:x}"}
+            assert (await c.get(f"{API}/org", headers=h)).status_code == 401
+        h = {**proxy, "CF-Connecting-IP": "2001:db8:1:2:ffff::1"}
+        assert (await c.get(f"{API}/org", headers=h)).status_code == 429
+        # Another /64 is a different sender.
+        h = {**proxy, "CF-Connecting-IP": "2001:db8:1:3::1"}
+        assert (await c.get(f"{API}/org", headers=h)).status_code == 401
+        rows = await owner_conn.fetch("SELECT key FROM auth_attempts WHERE kind = 'api_key'")
+        keys = {r["key"] for r in rows}
+        assert keys == {"ip:2001:db8:1:2::/64", "ip:2001:db8:1:3::/64"}
+    await application.state.db.dispose()
+
+
+def test_address_buckets():
+    from app.integrations.keys_system import address_bucket as b
+
+    assert b("203.0.113.9") == "ip:203.0.113.9"
+    assert b("2001:db8::1") == b("2001:db8::ffff") == "ip:2001:db8::/64"
+    assert b("2001:db8:0:1::1") != b("2001:db8::1")
+    assert b("::ffff:203.0.113.9") == "ip:203.0.113.9"  # mapped IPv4 is the IPv4 sender
+    assert b(None) == "ip:unknown"
+    assert b("not an ip") == "ip:not an ip"  # never raises; limited as a literal string
+    assert len(b("x" * 1000)) == 300  # the count and the record use the same truncated key
+
+
+async def test_the_limit_follows_the_proxy_address_and_never_blocks_a_valid_key(
     org, cluster, monkeypatch, owner_conn
 ):
     application, c = await _proxied_client(cluster, monkeypatch)
@@ -663,9 +719,11 @@ async def test_valid_keys_from_other_addresses_survive_a_blocked_address(
         bad = {"Authorization": f"Bearer {BAD}", **proxy}
         for _ in range(20):
             await c.get(f"{API}/org", headers={**bad, "CF-Connecting-IP": "203.0.113.9"})
-        r = await c.get(f"{API}/org", headers={**good, "CF-Connecting-IP": "203.0.113.9"})
+        r = await c.get(f"{API}/org", headers={**bad, "CF-Connecting-IP": "203.0.113.9"})
         assert r.status_code == 429
         r = await c.get(f"{API}/people", headers={**good, "CF-Connecting-IP": "198.51.100.7"})
+        assert r.status_code == 200
+        r = await c.get(f"{API}/people", headers={**good, "CF-Connecting-IP": "203.0.113.9"})
         assert r.status_code == 200
         keys = await owner_conn.fetch("SELECT key FROM auth_attempts WHERE kind = 'api_key'")
         assert {k["key"] for k in keys} == {"ip:203.0.113.9"}
@@ -698,8 +756,11 @@ async def test_client_ip_trusts_the_proxy_header_only_after_origin_auth(
     application, c = await _proxied_client(cluster, monkeypatch, secret="")
     async with c:
         await _guess(c, 1, ip="203.0.113.77")
-        keys = {r["key"] for r in await owner_conn.fetch("SELECT key FROM auth_attempts")}
-        assert "ip:203.0.113.77" not in keys and "ip:127.0.0.1" in keys
+        keys = {
+            r["key"]
+            for r in await owner_conn.fetch("SELECT key FROM auth_attempts WHERE kind = 'api_key'")
+        }
+        assert keys == {"ip:127.0.0.1"}
     await application.state.db.dispose()
 
 
