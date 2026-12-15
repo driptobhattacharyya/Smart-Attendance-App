@@ -243,7 +243,7 @@ people outside the scope are `404`.
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/reports/presence?office_id&department_id&status` | live board; row `{user_id, name, employee_code, office_id, department_id, status: present\|away\|outside\|stale\|not_checked_in\|on_leave\|remote, reason, checked_in, session_id, mode, since, last_seen_at, best_rssi, today_minutes, face_enrolled}` |
-| GET | `/reports/dashboard?date` | `{date, headcount, daily[14], late_today[10], pending_requests, setup:{employees_without_face, employees_without_desk_device, unpaired_desk_apps}}`; `headcount` and `late_today` are active people; past days of `daily` count everyone with a day row that day (same rule as the timesheet), including people disabled since |
+| GET | `/reports/dashboard?date` | `{date, headcount, daily[14], late_today[10], pending_requests, setup:{employees_without_face, employees_without_desk_device, unpaired_desk_apps}}`; `headcount`, `late_today` and today's `daily` cell are active people; each earlier day of `daily` counts everyone with a day row that day (same rule as the timesheet), including people disabled since |
 | GET | `/reports/people/{user_id}/days/{day}` | self or in scope: stored and calculated day, event timeline (with `voided`), samples |
 | GET | `/reports/sessions/{session_id}` | events and samples of one session |
 | GET | `/reports/timesheet?start&end&office_id&department_id&limit&cursor` | `{start, end, days[], rows[{user_id, name, employee_code, external_id, cells{date: {status, worked_minutes, first_in, last_out, late_minutes, flags}}, totals}], next_cursor}`, max 93 days |
