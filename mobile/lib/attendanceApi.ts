@@ -52,6 +52,8 @@ export type AttendanceStatus = {
 export type HeartbeatResponse = {
   state: PresenceState;
   checked_in: boolean;
+  /** Why the state is what it is, e.g. "mock_location" or "rooted_device" when the session was closed. */
+  reason?: string;
   session: SessionOut | null;
   next_heartbeat_seconds: number;
 };
