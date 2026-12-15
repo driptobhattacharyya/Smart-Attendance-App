@@ -12,7 +12,7 @@ reports whether the computer is unlocked and in use. Contract: `docs/api-contrac
 - Sends a heartbeat (`POST /api/v1/desk/heartbeat`, `Authorization: Device <token>`) every
   `heartbeat_interval_seconds` with `locked`, `idle_seconds`, `advertising`, `agent_version`.
   The reply carries `server_time`, which the app uses to correct its clock.
-- Keeps broadcasting during network outages (heartbeat retries with backoff up to 5 minutes).
+- Keeps broadcasting during network outages (heartbeat retries with backoff up to 1 minute).
 
 ## Rotating identity
 

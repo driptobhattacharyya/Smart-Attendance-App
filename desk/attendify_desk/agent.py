@@ -25,7 +25,9 @@ from .config import Config, ConfigStore
 log = logging.getLogger(__name__)
 
 HEARTBEAT_BACKOFF_BASE = 5.0
-HEARTBEAT_BACKOFF_CAP = 300.0
+# Must stay well below the server's desk_offline_after_seconds (180, backend/app/core/config.py):
+# a longer wait leaves the desk marked offline after the server is back.
+HEARTBEAT_BACKOFF_CAP = 60.0
 BT_RETRY_SECONDS = 30.0
 ADV_BACKOFF_BASE = 5.0
 ADV_BACKOFF_CAP = 60.0
@@ -150,6 +152,11 @@ class Agent:
             return None
         major, minor = rotating_ids(cfg.secret, self.current_window())
         return BeaconIdentity(cfg.beacon_uuid, major, minor)
+
+    def seed_skew(self, server_unix: float) -> None:
+        """Take the server's clock from the pairing reply, as a heartbeat reply would."""
+        with self._lock:
+            self._observe_skew(server_unix - self.unix_clock())
 
     def _observe_skew(self, sample: float) -> None:
         """Fold one heartbeat's clock offset into the estimate; reject lone wild samples."""

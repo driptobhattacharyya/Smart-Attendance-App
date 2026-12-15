@@ -134,6 +134,7 @@ def test_network_error_backs_off_and_keeps_advertising(tmp_path):
         t = agent._next_heartbeat
     assert delays[:3] == [10, 20, 40]
     assert max(delays) == HEARTBEAT_BACKOFF_CAP
+    assert HEARTBEAT_BACKOFF_CAP <= 180 - 60  # the server marks a desk offline after 180 s
     # The outage itself never stops the publisher. The only restarts are window rotations
     # (the loop spans ~16 minutes), each of which is a stop followed by a start.
     assert adv.status() == AdvStatus.STARTED
@@ -289,3 +290,9 @@ def test_skew_outliers_are_logged_without_secret(tmp_path, caplog):
     at(agent, clock, 61)
     assert "outlier" in caplog.text
     assert SECRET_B64 not in caplog.text
+
+
+def test_seed_skew_sets_the_initial_offset(tmp_path):
+    agent, _, _, _, _, clock = build(tmp_path)
+    agent.seed_skew(clock() + 400)
+    assert agent.clock_skew == 400

@@ -5,6 +5,7 @@ from __future__ import annotations
 import platform
 import re
 import socket
+from collections.abc import Callable
 
 from . import __version__
 from .api import DeskApi
@@ -23,7 +24,12 @@ def is_valid_code(code: str) -> bool:
     return bool(_VALID.match(code))
 
 
-def pair_device(store: ConfigStore, api: DeskApi, raw_code: str) -> Config:
+def pair_device(
+    store: ConfigStore,
+    api: DeskApi,
+    raw_code: str,
+    on_server_time: Callable[[float], None] | None = None,
+) -> Config:
     """Exchange a pairing code for a device token and persist it. Raises ApiError/ValueError."""
     code = normalize_code(raw_code)
     if not is_valid_code(code):
@@ -44,4 +50,6 @@ def pair_device(store: ConfigStore, api: DeskApi, raw_code: str) -> Config:
         heartbeat_interval=result.heartbeat_interval,
     )
     store.save(cfg)
+    if on_server_time and result.server_unix is not None:
+        on_server_time(result.server_unix)
     return cfg

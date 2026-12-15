@@ -5,6 +5,7 @@ Only these two values leave the machine. No keystrokes, windows or app usage are
 
 from __future__ import annotations
 
+import ctypes
 import os
 from dataclasses import dataclass
 from typing import Protocol
@@ -29,6 +30,23 @@ class FakeActivity:
 
     def sample(self) -> ActivitySample:
         return ActivitySample(self.locked, self.idle_seconds)
+
+
+class WTSINFOEX_HEAD(ctypes.Structure):
+    """Leading fields of WTSINFOEXW: Level, then Data (WTSINFOEX_LEVEL1_W) at offset 8.
+
+    Data is a union whose members hold LARGE_INTEGERs, so it is 8-byte aligned and
+    4 bytes of padding follow Level. SessionId is at 8, SessionState at 12 and
+    SessionFlags at 16 (checked in tests/test_misc.py).
+    """
+
+    _fields_ = [
+        ("Level", ctypes.c_uint32),
+        ("_pad", ctypes.c_uint32),
+        ("SessionId", ctypes.c_uint32),
+        ("SessionState", ctypes.c_int32),
+        ("SessionFlags", ctypes.c_int32),
+    ]
 
 
 class NullActivity:
@@ -72,15 +90,6 @@ class WindowsActivity:
 
         class LASTINPUTINFO(ctypes.Structure):
             _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
-
-        # Only the leading fields of WTSINFOEXW (Level + WTSINFOEX_LEVEL1_W) that we need.
-        class WTSINFOEX_HEAD(ctypes.Structure):
-            _fields_ = [
-                ("Level", wintypes.DWORD),
-                ("SessionId", wintypes.ULONG),
-                ("SessionState", ctypes.c_int),
-                ("SessionFlags", wintypes.LONG),
-            ]
 
         self._LASTINPUTINFO = LASTINPUTINFO
         self._HEAD = WTSINFOEX_HEAD

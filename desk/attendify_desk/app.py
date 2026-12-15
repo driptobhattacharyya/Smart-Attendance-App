@@ -131,7 +131,7 @@ class DeskApp:
         url = self.store.load().server_url
 
         def on_pair(server_url: str, code: str) -> None:
-            pair_device(self.store, DeskApi(server_url), code)
+            pair_device(self.store, DeskApi(server_url), code, self.agent.seed_skew)
 
         self.pairing = PairingWindow(
             self.root, self.bus, url, on_pair, self.agent.load, message
