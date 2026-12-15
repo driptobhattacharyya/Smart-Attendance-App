@@ -1,11 +1,8 @@
-// Attendance endpoints (architecture sections 7 and 8). These are being built in parallel with
-// this app; every path and payload builder is here so they are easy to adjust.
-//
-// Assumed shapes (same as contract v2 unless architecture-v5 says otherwise):
+// Attendance endpoints (API v1, docs/api-v1.md; backend/app/attendance/schemas.py).
 //   GET  /attendance/status      -> AttendanceStatus
-//   POST /attendance/check-in    -> {session}            body: CheckInBody
+//   POST /attendance/check-in    -> {session, today}     body: CheckInBody
 //   POST /attendance/heartbeat   -> HeartbeatResponse    body: HeartbeatBody
-//   POST /attendance/check-out   -> {session}            body: CheckOutBody
+//   POST /attendance/check-out   -> {session, today}     body: CheckOutBody
 //   GET  /attendance/integrity-nonce -> {nonce}          (nonce for Play Integrity; optional)
 //   GET  /attendance/me?start=&end= -> AttendanceReport
 //   POST /requests {kind, ...}   -> request;  GET /requests/me -> request[]
@@ -27,20 +24,20 @@ export const ATTENDANCE_ENDPOINTS = {
 
 export type PresenceState = "present" | "away" | "outside";
 
+/** Backend SessionOut. */
 export type SessionOut = {
   id: string;
-  date: string;
+  /** "office" (a check-in with mode "onsite") or "remote" (work from home). */
+  mode: "office" | "remote" | string;
   started_at: string;
   ended_at: string | null;
-  source: "app" | "request" | string;
   /** True while the server has the session open. */
   open: boolean;
-  /** "remote" for a work-from-home session. */
-  mode?: "onsite" | "remote";
-  minutes: number;
-  present_minutes?: number;
-  away_minutes?: number;
   state?: PresenceState | null;
+  reason?: string | null;
+  last_seen_at?: string | null;
+  worked_minutes: number;
+  away_minutes: number;
 };
 
 /**
@@ -113,14 +110,55 @@ export async function fetchIntegrityNonce(): Promise<string | null> {
   }
 }
 
-export type AttendanceReport = {
-  name?: string;
-  days: {
-    date: string;
-    total_minutes: number;
-    sessions: { id?: string; started_at: string; ended_at: string | null; minutes?: number }[];
-  }[];
+/** One entry of DayOut.sessions. */
+export type DaySession = {
+  id: string;
+  mode: "office" | "remote" | string;
+  started_at: string;
+  ended_at: string | null;
+  closed_by: string | null;
+  close_reason: string | null;
+  worked_minutes: number;
+  away_minutes: number;
+  open: boolean;
 };
+
+/** Backend DayOut (the fields the app reads). `day` is a date in the office's time zone. */
+export type DayOut = {
+  day: string;
+  status: string;
+  worked_minutes: number;
+  away_minutes: number;
+  sessions: DaySession[];
+};
+
+/** Backend MeOut. */
+export type AttendanceReport = {
+  start: string;
+  end: string;
+  days: DayOut[];
+  totals: Record<string, number>;
+};
+
+export type AttendanceRecord = {
+  date: string;
+  /** Worked minutes. */
+  total_time: number;
+  entry_times: string[];
+  /** null while still checked in. */
+  exit_times: (string | null)[];
+};
+
+/** The days with worked time, as the dashboard lists them. */
+export const attendanceRecords = (report: AttendanceReport): AttendanceRecord[] =>
+  report.days
+    .filter((day) => day.worked_minutes > 0)
+    .map((day) => ({
+      date: day.day,
+      total_time: day.worked_minutes,
+      entry_times: day.sessions.map((s) => s.started_at),
+      exit_times: day.sessions.map((s) => s.ended_at),
+    }));
 
 export const fetchMyAttendance = (range?: { start: string; end: string }) =>
   apiFetch<AttendanceReport>(

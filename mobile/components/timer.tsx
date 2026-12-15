@@ -1,7 +1,7 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { Text, View, StyleSheet, FlatList } from "react-native";
-import { AppContext, Session } from "@/context/AppContext";
-import { fetchMyAttendance, PresenceState } from "@/lib/attendanceApi";
+import { AppContext } from "@/context/AppContext";
+import { DaySession, fetchMyAttendance, PresenceState } from "@/lib/attendanceApi";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const todayLocal = () => {
@@ -20,15 +20,13 @@ const CHIP: Record<PresenceState, { label: string; color: string; background: st
   outside: { label: "Outside office", color: "#B3261E", background: "#FADBD8" },
 };
 
-const sessionDetail = (s: Session) =>
-  s.source === "request"
-    ? `Approved request · ${formatMinutes(s.minutes)}`
-    : `Present ${formatMinutes(s.present_minutes ?? s.minutes)} · Away ${formatMinutes(s.away_minutes ?? 0)}`;
+const sessionDetail = (s: DaySession) =>
+  `${s.mode === "remote" ? "Remote" : "Worked"} ${formatMinutes(s.worked_minutes)} · Away ${formatMinutes(s.away_minutes)}`;
 
 /** Today's attendance as recorded by the server, ticking live while the phone is at the desk. */
 const Timer = () => {
   const { isInsideGeofence, isCheckedIn, openSession, todayMinutes, presence } = useContext(AppContext);
-  const [sessions, setSessions] = useState<Session[]>([]);
+  const [sessions, setSessions] = useState<DaySession[]>([]);
   const [now, setNow] = useState(Date.now());
   // When the worked minutes were last confirmed by the server; the clock ticks on from there.
   const syncedAt = useRef(Date.now());
@@ -42,7 +40,7 @@ const Timer = () => {
   useEffect(() => {
     const today = todayLocal();
     fetchMyAttendance({ start: today, end: today })
-      .then((report) => setSessions((report.days[0]?.sessions ?? []) as Session[]))
+      .then((report) => setSessions(report.days[0]?.sessions ?? []))
       .catch((error) => console.warn("Could not load today's sessions", error));
   }, [openSession?.id, todayMinutes, presence]);
 

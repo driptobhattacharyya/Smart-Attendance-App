@@ -18,17 +18,10 @@ import RequestForm from "@/components/request_form";
 import ConsentScreen from "@/components/ConsentScreen";
 import { API_CONFIG } from "@/lib/config";
 import { apiFetch } from "@/lib/api";
-import { fetchMyAttendance } from "@/lib/attendanceApi";
+import { AttendanceRecord, attendanceRecords, fetchMyAttendance } from "@/lib/attendanceApi";
 import { isModuleOn } from "@/lib/profile";
 import { stopBackgroundTracking } from "@/lib/presence";
 import { AppContext } from "@/context/AppContext";
-
-interface AttendanceRecord {
-  date: string;
-  total_time: number; // minutes
-  entry_times: string[];
-  exit_times: (string | null)[]; // null while still checked in
-}
 
 interface Summary {
   totalHours: number;
@@ -112,15 +105,7 @@ const UserDashboard = () => {
     const fetchAttendanceData = async () => {
       try {
         // Last 30 days, worked out by the server from check-ins and approved requests.
-        const data = await fetchMyAttendance();
-        const records: AttendanceRecord[] = data.days
-          .filter((day: any) => day.total_minutes > 0)
-          .map((day: any) => ({
-            date: day.date,
-            total_time: day.total_minutes,
-            entry_times: day.sessions.map((s: any) => s.started_at),
-            exit_times: day.sessions.map((s: any) => s.ended_at),
-          }));
+        const records = attendanceRecords(await fetchMyAttendance());
         setAttendanceData(records);
 
         const totalHours = records.reduce(
