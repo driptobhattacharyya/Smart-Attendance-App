@@ -35,6 +35,7 @@ from ..face import (
     sign_challenge,
     verify_challenge_token,
 )
+from ..face.engine import check_frame
 from ..people.models import User
 from ..places.models import Office
 from ..rbac.permissions import PEOPLE_MANAGE, PEOPLE_VIEW_TEAM
@@ -117,6 +118,10 @@ async def read_frames(
             raise AppError(413, "frame_too_large", "A frame is too large")
         if not data:
             raise AppError(422, "empty_frame", "A frame is empty")
+        try:
+            check_frame(data, cfg)
+        except FaceError as exc:
+            raise AppError(422, "bad_image", str(exc), {"max_side": cfg.max_input_side}) from exc
         frames.append(data)
     return frames
 

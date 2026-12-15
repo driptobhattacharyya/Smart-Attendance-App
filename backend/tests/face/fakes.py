@@ -34,18 +34,26 @@ def landmarks_for(yaw_deg: float, ratio: float = 0.5) -> np.ndarray:
     )
 
 
+# A real PNG signature and IHDR (200 x 200) in front of the JSON, so frames pass the API's
+# JPEG/PNG header gate; FakeEngine.decode strips it again.
+PNG_HEAD = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + (200).to_bytes(4, "big") * 2
+
+
 def frame(who="alice", yaw=0.0, seed=0, faces=1, eyes=1.0, spoof=0.95, **extra) -> bytes:
-    return json.dumps(
-        {
-            "who": who,
-            "yaw": yaw,
-            "seed": seed,
-            "faces": faces,
-            "eyes": eyes,
-            "spoof": spoof,
-            **extra,
-        }
-    ).encode()
+    return (
+        PNG_HEAD
+        + json.dumps(
+            {
+                "who": who,
+                "yaw": yaw,
+                "seed": seed,
+                "faces": faces,
+                "eyes": eyes,
+                "spoof": spoof,
+                **extra,
+            }
+        ).encode()
+    )
 
 
 def identity_vec(who: str, seed: int = 0, noise: float = 0.05) -> np.ndarray:
@@ -65,7 +73,7 @@ class FakeEngine:
 
     def decode(self, data: bytes) -> np.ndarray:
         try:
-            p = json.loads(bytes(data))
+            p = json.loads(bytes(data).removeprefix(PNG_HEAD))
         except ValueError as exc:
             raise FaceError("unreadable") from exc
         rng = np.random.default_rng(p["seed"])

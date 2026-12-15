@@ -20,6 +20,9 @@ class FaceConfig:
     min_frames: int = 2  # verify: frontal frame + at least one later frame
     max_frames: int = 6
     max_frame_bytes: int = 4_000_000  # bounds decode cost / abuse
+    # Declared width and height, read from the JPEG/PNG header before decoding. The app sends
+    # JPEGs of at most 640 px on the long side (mobile/lib/liveness.ts); 1280 is a 2x margin.
+    max_input_side: int = 1280
 
     # --- detection + quality gates ---
     detector_score_threshold: float = 0.8

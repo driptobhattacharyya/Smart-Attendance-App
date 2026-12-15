@@ -256,3 +256,20 @@ async def test_passive_liveness_with_the_model_absent(
         await client.get(f"{API}/audit?action=face.enroll", headers=world.owner_headers)
     ).json()["items"]
     assert audit[0]["after"]["passive_liveness"] == "off"
+
+
+async def test_frames_must_be_small_jpeg_or_png(world, client):
+    import cv2
+    import numpy as np
+
+    h = world.headers["emp1"]
+    ch = (await client.get(f"{API}/face/challenge", headers=h)).json()
+    big = cv2.imencode(".jpg", np.zeros((8, 4000, 3), np.uint8))[1].tobytes()
+    for bad in (b"GIF89a" + bytes(40), big):
+        r = await client.post(
+            f"{API}/face/verify",
+            data={"challenge_token": ch["token"]},
+            files=files(bad, bad),
+            headers=h,
+        )
+        assert r.status_code == 422 and err(r) == "bad_image", r.text

@@ -17,6 +17,7 @@ only embeddings and scores are kept.
 |---|---|---|
 | challenge age | `challenge_expired` | `issued_at + expires_in` |
 | frame count/size | `bad_frame_count`, `frame_too_large` | 2-6 frames, 4 MB each |
+| format/dimensions | `bad_image` | JPEG or PNG by signature only; width and height read from the header (`engine.image_size`, no decoding) must be 1..1280 px (`max_input_side`; the app sends at most 640). The API refuses with `422 bad_image` before any lock or model work |
 | quality | `no_face`, `multiple_faces`, `face_too_small`, `too_dark`, `too_bright`, `too_blurry` | YuNet; face >= 80 px, mean gray 45-220, Laplacian variance >= 40 on a 112x112 crop |
 | replayed still | `static_frames` | mean abs pixel diff < 0.5 on 64x64 thumbnails |
 | same person | `identity_changed` | min pairwise SFace cosine >= 0.5 |

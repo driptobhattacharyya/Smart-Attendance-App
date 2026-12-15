@@ -190,7 +190,8 @@ is a prunable sample. Check-out of an already-lapsed session returns `200` with 
 ## Face
 
 Multipart endpoints use the repeated field `frames` (JPEG, unmirrored front camera); `verify` adds
-the form field `challenge_token`. The challenge, status, enroll and verify endpoints need `attendance.self`, consent and module `face`. The two DELETE endpoints need only a signed-in user (the second one a permission, see its row).
+the form field `challenge_token`. A frame that is not JPEG or PNG, or whose header declares more
+than 1280 pixels on a side, is refused with `422 bad_image` before it is decoded. The challenge, status, enroll and verify endpoints need `attendance.self`, consent and module `face`. The two DELETE endpoints need only a signed-in user (the second one a permission, see its row).
 
 | Method | Path | Notes |
 |---|---|---|
