@@ -807,12 +807,12 @@ async def test_dashboard_trend_computes_nothing_live_for_active_people(
     real = reports.compute_many
 
     async def spy(db, items, *args, **kw):
-        asked.extend(u.id for u, _, _ in items)
+        asked.extend(str(u.id) for u, _, d in items if d < today())  # not the board's today
         return await real(db, items, *args, **kw)
 
     monkeypatch.setattr(reports, "compute_many", spy)
     await dashboard_daily(client, world)
-    assert asked and set(asked) == {world.users["outsider"]["id"]}
+    assert asked and set(asked) == {str(world.users["outsider"]["id"])}
 
 
 async def test_dashboard_today_ignores_people_disabled_today(world, client, owner_conn):
