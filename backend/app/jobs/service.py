@@ -147,7 +147,8 @@ async def retention(database: Database, settings: Settings) -> dict[str, Any]:
             )
             totals["keys_deleted"] += await purge_expired(s)
     async with database.system_session() as s:
-        # The rate-limit ledger (login, forgot, API key failures); every window is minutes long.
+        # The rate-limit ledger (login, forgot, signup, pair, API key failures). Windows are at most an
+        # hour, and login_window_minutes is capped at 1440 so no window outlives this purge.
         await s.execute(delete(AuthAttempt).where(AuthAttempt.at < now - timedelta(days=1)))
     return totals
 
