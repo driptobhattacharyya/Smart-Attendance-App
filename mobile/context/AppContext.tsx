@@ -169,7 +169,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [openSession, setOpenSession] = useState<Session | null>(null);
   const [todayMinutes, setTodayMinutes] = useState(0);
   const [presence, setPresence] = useState<PresenceState | null>(null);
-  const [attendanceMessage, setAttendanceMessage] = useState<string | null>(null);
+  // A new object per message, so the same text twice raises the alert again.
+  const [notice, setNotice] = useState<{ text: string } | null>(null);
+  const setAttendanceMessage = useCallback((text: string | null) => setNotice(text === null ? null : { text }), []);
+  const attendanceMessage = notice?.text ?? null;
   const [heartbeatSeconds, setHeartbeatSeconds] = useState(DEFAULT_HEARTBEAT_SECONDS);
 
   const [beacons, setBeacons] = useState<Beacon[]>([]);
@@ -460,7 +463,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       busy.current = true;
       try {
         const position = await currentPosition();
-        if (!position) {
+        // A remote check-in needs no location; one is sent when there is a fix, so the server can spot a mock.
+        if (!position && mode === "onsite") {
           setAttendanceMessage("Could not get your location. Turn on location services and try again.");
           return;
         }
@@ -546,8 +550,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const tick = async () => {
       let nextSeconds = heartbeatSecondsRef.current;
       try {
+        // Sent without a location when there is no fix: it still keeps the session alive.
         const position = await currentPosition();
-        if (position && !cancelled) {
+        if (!cancelled) {
           const result = await sendHeartbeat(position, currentReadings());
           if (cancelled) return;
           if (result.next_heartbeat_seconds > 0) nextSeconds = result.next_heartbeat_seconds;
@@ -569,9 +574,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         // Consent was withdrawn or never given: the listener shows the consent screen and this loop stops.
         if (isConsentRequiredError(error)) return;
         if (error?.status === 409) {
-          // Not checked in any more (closed elsewhere).
+          // Not checked in any more (closed elsewhere, or by the server after a long silence).
           setOpenSession(null);
           setPresence(null);
+          if (error.code === "session_expired") {
+            setAttendanceMessage(
+              "Your work session ended because Attendify could not report your presence for a while. Check in again to continue."
+            );
+          }
           refreshStatus();
           return;
         }
@@ -603,10 +613,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, []);
 
   useEffect(() => {
-    if (attendanceMessage && !["Checked in", "Checked out"].includes(attendanceMessage)) {
-      Alert.alert("Attendance", attendanceMessage);
+    if (notice && !["Checked in", "Checked out"].includes(notice.text)) {
+      Alert.alert("Attendance", notice.text);
     }
-  }, [attendanceMessage]);
+  }, [notice]);
 
   const can = useCallback((permission: string) => hasPermission(profile?.me, permission), [profile]);
 

@@ -25,7 +25,8 @@ export type DeviceEvidence = {
   integrity_nonce?: string;
 };
 
-export type TrustPayload = { location: LocationEvidence; device: DeviceEvidence };
+/** `location` is left out when there is no fix (allowed for a remote check-in). */
+export type TrustPayload = { location?: LocationEvidence; device: DeviceEvidence };
 
 /** The parts of expo-location's LocationObject that we use. */
 export type PositionLike = {
