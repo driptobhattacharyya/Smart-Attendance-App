@@ -597,9 +597,9 @@ def in_range(start: date, end: date):
     stored, or under ``has_day_row`` (a disabled person between creation and disabling, outside
     every earlier disabled gap, in their office's timezone). The CSV has exactly these people's
     rows."""
-    tz = func.coalesce(
-        select(Office.timezone).where(Office.id == User.office_id).scalar_subquery(), "UTC"
-    )
+    # correlated to the outer ``users`` also from inside the employment-period subqueries
+    office_tz = select(Office.timezone).where(Office.id == User.office_id).correlate_except(Office)
+    tz = func.coalesce(office_tz.scalar_subquery(), "UTC")
 
     def local(col):
         return cast(func.timezone(tz, col), Date)

@@ -575,27 +575,43 @@ async def test_the_recompute_job_stores_rows_only_inside_the_rule(world, client,
     }
 
 
-async def test_a_disabled_gap_has_no_rows_once_re_enabled(world, client, owner_conn):
+async def test_every_disabled_gap_has_no_rows_and_every_employed_stretch_has(
+    world, client, owner_conn
+):
     emp1 = world.users["emp1"]["id"]
     url = f"{API}/people/{emp1}"
-    assert (await client.post(f"{url}/disable", headers=world.owner_headers)).status_code == 200
-    assert (await client.post(f"{url}/enable", headers=world.owner_headers)).status_code == 200
-    user = await owner_conn.fetchrow(
-        "SELECT status, disabled_at, reenabled_at FROM users WHERE id = $1::uuid", emp1
+    periods_sql = (
+        "SELECT id, started_at, ended_at FROM employment_periods "
+        "WHERE user_id = $1::uuid ORDER BY started_at"
     )
-    assert user["status"] == "active" and user["disabled_at"] and user["reenabled_at"]
-    # as if employed 20 days, disabled 8 days ago and back 4 days ago
+
+    async def toggle(action):
+        r = await client.post(f"{url}/{action}", headers=world.owner_headers)
+        assert r.status_code == 200, r.text
+
+    # disable, re-enable, disable again: two closed periods, the person disabled
+    for action in ("disable", "enable", "disable"):
+        await toggle(action)
+    periods = await owner_conn.fetch(periods_sql, emp1)
+    assert [p["ended_at"] is not None for p in periods] == [True, True]
+    # as if employed from 20 days ago to 14 days ago, and from 11 days ago to 8 days ago
     noon = datetime.combine(today(), datetime.min.time(), UTC) + timedelta(hours=12)
+    at = {n: noon - timedelta(days=n) for n in (20, 14, 11, 8, 4)}
     await owner_conn.execute(
-        "UPDATE users SET created_at = $2, disabled_at = $3, reenabled_at = $4 WHERE id = $1::uuid",
+        "UPDATE users SET created_at = $2, disabled_at = $3 WHERE id = $1::uuid",
         emp1,
-        noon - timedelta(days=20),
-        noon - timedelta(days=8),
-        noon - timedelta(days=4),
+        at[20],
+        at[8],
     )
-    first, lock = days_ago(10), days_ago(2)
+    for p, (begin, finish) in zip(periods, ((20, 14), (11, 8)), strict=True):
+        await owner_conn.execute(
+            "UPDATE employment_periods SET started_at = $2, ended_at = $3 WHERE id = $1::uuid",
+            p["id"],
+            at[begin],
+            at[finish],
+        )
+    first, lock = days_ago(16), days_ago(2)
     query = f"start={first}&end={lock}"
-    expected = {str(days_ago(n)) for n in (10, 9, 8, 4, 3, 2)}  # not 7, 6, 5
 
     async def reads():
         sheet = await client.get(f"{API}/reports/timesheet?{query}", headers=world.headers["admin"])
@@ -603,21 +619,108 @@ async def test_a_disabled_gap_has_no_rows_once_re_enabled(world, client, owner_c
             f"{API}/reports/export.csv?{query}", headers=world.headers["admin"]
         )
         sheet_matches_csv(sheet.json(), export.text)
-        assert {r["date"] for r in csv_rows(export.text) if r["name"] == "Emp1"} == expected
-        return sheet.json(), export.text
+        cells = next(r for r in sheet.json()["rows"] if r["user_id"] == emp1)["cells"]
+        days = {d for d, c in cells.items() if c["status"] is not None}
+        # no events: absent (or weekend), never blank
+        assert {cells[d]["status"] for d in days} <= {"absent", "weekend"}
+        assert {r["date"] for r in csv_rows(export.text) if r["name"] == "Emp1"} == days
+        return days, sheet.json(), export.text
 
+    def stretch(*ns):
+        return {str(days_ago(n)) for n in ns}
+
+    # disabled: through the last disable day, without the first gap (13, 12)
+    days, _, _ = await reads()
+    assert days == stretch(16, 15, 14, 11, 10, 9, 8)
+
+    async def listed(start, end):
+        sheet = await client.get(
+            f"{API}/reports/timesheet?start={start}&end={end}", headers=world.headers["admin"]
+        )
+        return emp1 in {r["user_id"] for r in sheet.json()["rows"]}
+
+    assert not await listed(days_ago(13), days_ago(12))  # inside the first gap
+    assert await listed(days_ago(13), days_ago(11))
+    assert not await listed(days_ago(7), days_ago(3))  # after the last disable
+
+    # re-enabled 4 days ago: the second gap (7, 6, 5) has no rows either
+    await toggle("enable")
+    third = (await owner_conn.fetch(periods_sql, emp1))[-1]
+    assert third["ended_at"] is None
+    await owner_conn.execute(
+        "UPDATE employment_periods SET started_at = $2 WHERE id = $1::uuid", third["id"], at[4]
+    )
+    expected = stretch(16, 15, 14, 11, 10, 9, 8, 4, 3, 2)
     before = await reads()
+    assert before[0] == expected
+    for n, has in ((12, False), (10, True), (6, False), (3, True)):
+        detail = await client.get(
+            f"{API}/reports/people/{emp1}/days/{days_ago(n)}", headers=world.headers["admin"]
+        )
+        assert (detail.json()["calculated"] is not None) == has, n
+
+    stored_sql = "SELECT day FROM attendance_days WHERE user_id = $1::uuid AND day >= $2"
+
+    async def stored():
+        return {str(r["day"]) for r in await owner_conn.fetch(stored_sql, emp1, first)}
+
+    r = await client.post(
+        f"{API}/internal/jobs/recompute", json={"start": str(first), "end": str(lock)}, headers=JOB
+    )
+    assert r.status_code == 200
+    assert await stored() == expected
+    await owner_conn.execute("DELETE FROM attendance_days")
     assert (await set_lock(client, world, lock)).status_code == 200
     assert await reads() == before
-    stored = await owner_conn.fetch(
-        "SELECT day FROM attendance_days WHERE user_id = $1::uuid AND day >= $2", emp1, first
+    assert await stored() == expected
+
+    # disabled and re-enabled once more: the locked days never change
+    await toggle("disable")
+    await toggle("enable")
+    assert len(await owner_conn.fetch(periods_sql, emp1)) == 4
+    assert await reads() == before
+    assert await stored() == expected
+
+
+async def test_the_migration_keeps_the_answers_of_disabled_at_and_reenabled_at(
+    world, cluster, owner_conn
+):
+    from alembic.config import Config
+
+    from alembic import command
+    from tests.conftest import BACKEND
+
+    cfg = Config(str(BACKEND / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND / "alembic"))
+    cfg.attributes["url"] = cluster.owner_url
+    await asyncio.to_thread(command.downgrade, cfg, "0007")
+    t = {n: datetime(2026, 1, n, 12, tzinfo=UTC) for n in range(1, 6)}
+    await owner_conn.execute("UPDATE users SET created_at = $1", t[1])
+    # under 0007: disabled; re-enabled (both dates); re-enabled before 0007 (no gap kept)
+    for key, status, disabled, reenabled in (
+        ("emp1", "disabled", t[3], None),
+        ("emp2", "active", t[2], t[4]),
+        ("boss", "active", t[5], None),
+    ):
+        await owner_conn.execute(
+            "UPDATE users SET status = $2, disabled_at = $3, reenabled_at = $4 WHERE id = $1::uuid",
+            world.users[key]["id"],
+            status,
+            disabled,
+            reenabled,
+        )
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    rows = await owner_conn.fetch(
+        "SELECT user_id, started_at, ended_at FROM employment_periods ORDER BY started_at"
     )
-    assert {str(r["day"]) for r in stored} == expected
-    # disabling again forgets the old gap: the new one starts now
-    assert (await client.post(f"{url}/disable", headers=world.owner_headers)).status_code == 200
-    assert await owner_conn.fetchval(
-        "SELECT reenabled_at IS NULL FROM users WHERE id = $1::uuid", emp1
-    )
+    periods: dict[str, list[tuple]] = {}
+    for row in rows:
+        periods.setdefault(str(row["user_id"]), []).append((row["started_at"], row["ended_at"]))
+    assert periods[world.users["emp1"]["id"]] == [(t[1], t[3])]
+    assert periods[world.users["emp2"]["id"]] == [(t[1], t[2]), (t[4], None)]
+    assert periods[world.users["boss"]["id"]] == [(t[1], None)]
+    assert periods[world.users["admin"]["id"]] == [(t[1], None)]
+    assert len(periods) == await owner_conn.fetchval("SELECT count(*) FROM users")
 
 
 async def test_a_lock_move_over_many_days_stores_what_the_per_day_path_stores(
