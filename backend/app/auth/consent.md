@@ -21,6 +21,6 @@ Detailed location and signal records are deleted after {retention_days} days. Yo
 
 ## Your choices
 
-- You can **withdraw your consent** at any time in the app. Tracking stops straight away and you are checked out. You will not be able to check in again until you agree again.
+- You can **withdraw your consent** at any time in the app. Tracking stops straight away, you are checked out and your face embedding is deleted. You will not be able to check in again until you agree again.
 - You can **request a copy of your data** in the app at any time, including after you withdraw.
 - Questions or other requests about your data should go to your employer, who is responsible for it.

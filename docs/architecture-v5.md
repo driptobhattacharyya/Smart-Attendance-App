@@ -219,7 +219,9 @@ decides and records it:
   that (the only permitted event update, done by `attendify_system` with the trigger allowing a
   payload-only change when `app.retention_job = on`).
 - Export of own data and deletion of a departed employee's biometric data (`face` removal on
-  disable) are required.
+  disable) are required. Withdrawing consent also deletes the face enrolment. What survives a
+  deletion: the match and liveness scores in past `face_verified` events and in `face.*` audit
+  rows (numbers, no template), and copies in database backups until they expire.
 
 ## 10. API conventions
 

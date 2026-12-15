@@ -64,7 +64,8 @@ plan_limit_reached`).
 Login is rate limited to 10 failures per 15 minutes per e-mail (or org+code) and per IP, then `429`.
 `consent_required` is true until the user accepts the org's current consent version.
 Attendance and face endpoints answer `403 consent_required` otherwise. Withdrawing consent also
-checks the user out (`check_out`, source `system`).
+checks the user out (`check_out`, source `system`) and deletes the face enrolment in the same
+transaction (the `consent.withdraw` audit row records `face_deleted`).
 
 ## People
 

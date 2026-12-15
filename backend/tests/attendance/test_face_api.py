@@ -206,3 +206,16 @@ async def test_me_and_export(world, client):
     assert exp["face"]["enrolled"] is True and "embedding" not in str(exp)
     assert {e["type"] for e in exp["events"]} >= {"check_in", "face_verified"}
     assert exp["days"] and exp["consents"]
+
+
+async def test_withdrawing_consent_deletes_the_face_template(world, client, owner_conn):
+    uid = world.users["emp1"]["id"]
+    count = "SELECT count(*) FROM face_enrollments WHERE user_id = $1::uuid"
+    assert await owner_conn.fetchval(count, uid) == 1
+    r = await client.post(f"{API}/auth/consent/withdraw", headers=world.headers["emp1"])
+    assert r.status_code in (200, 204), r.text
+    assert await owner_conn.fetchval(count, uid) == 0
+    audit = (
+        await client.get(f"{API}/audit?action=consent.withdraw", headers=world.owner_headers)
+    ).json()["items"]
+    assert audit[0]["after"] == {"face_deleted": True}
