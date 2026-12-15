@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from ..attendance.store import lock_period
 from ..auth.deps import Ctx
 from ..core.errors import AppError, bad_request, conflict
+from ..core.nul import has_nul
 from ..integrations import webhooks
 from ..places.models import Office
 from . import service
@@ -68,6 +69,8 @@ async def _wanted(ctx: Ctx, row: BulkPerson) -> dict[str, Any]:
 
 
 async def _apply(ctx: Ctx, row: BulkPerson, send_invites: bool) -> tuple[str, uuid.UUID | None]:
+    if has_nul(row.model_dump()):  # before any lookup: Postgres text cannot hold NUL
+        raise bad_request("invalid_row", "The row has an invalid value")
     user = (
         await ctx.db.execute(
             select(User).where(User.org_id == ctx.org_id, User.external_id == row.external_id)

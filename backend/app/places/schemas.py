@@ -7,8 +7,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ..people.schemas import NoNulInput
-
 
 def _check_timezone(value: str) -> str:
     try:
@@ -18,7 +16,7 @@ def _check_timezone(value: str) -> str:
     return value
 
 
-class OfficeCreate(NoNulInput):
+class OfficeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
@@ -32,7 +30,7 @@ class OfficeCreate(NoNulInput):
     _tz = field_validator("timezone")(_check_timezone)
 
 
-class OfficeUpdate(NoNulInput):
+class OfficeUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)

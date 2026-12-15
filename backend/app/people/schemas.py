@@ -4,30 +4,10 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    EmailStr,
-    Field,
-    StringConstraints,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
 # Trimmed, never empty (a blank value is a validation error; null clears it on update).
 ExternalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-
-
-def _no_nul(value: Any) -> Any:
-    if isinstance(value, str) and "\x00" in value:
-        raise ValueError("must not contain NUL bytes")
-    return value
-
-
-class NoNulInput(BaseModel):
-    """Base for input schemas: Postgres text cannot hold NUL, so it is refused as a 422 here."""
-
-    _no_nul_strings = field_validator("*")(_no_nul)
 
 
 class UserOut(BaseModel):
@@ -78,7 +58,7 @@ class MeOut(UserOut):
     consent_version: int
 
 
-class UserCreate(NoNulInput):
+class UserCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     employee_code: str | None = Field(default=None, min_length=1, max_length=40)
@@ -90,7 +70,7 @@ class UserCreate(NoNulInput):
     office_id: uuid.UUID | None = None
 
 
-class UserUpdate(NoNulInput):
+class UserUpdate(BaseModel):
     """Only fields present in the request change (null clears manager/department/office)."""
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -104,12 +84,12 @@ class UserUpdate(NoNulInput):
     office_id: uuid.UUID | None = None
 
 
-class MeUpdate(NoNulInput):
+class MeUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     phone: str | None = Field(default=None, max_length=40)
 
 
-class DepartmentIn(NoNulInput):
+class DepartmentIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
@@ -128,7 +108,7 @@ BulkText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 BulkCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
 
-class BulkPerson(NoNulInput):
+class BulkPerson(BaseModel):
     """One HRMS row. An omitted optional field leaves the stored value alone; null clears
     phone, department, office and manager."""
 

@@ -8,8 +8,10 @@ Base path `/api/v1`. JSON in and out, timestamps ISO-8601 UTC, ids are UUIDs. Op
 - **Auth**: `Authorization: Bearer <access_token>` (JWT, 15 min). Refresh with the opaque `rt_...`
   token (30 days, rotated on every use). Desk apps use `Authorization: Device <device_token>`.
 - **Errors**: `{"error": {"code": "...", "message": "...", "details": {}}}`. Validation errors are
-  `422` with `code: "validation_error"` and `details.errors[] = {loc, msg, type}`. Any string in a
-  people, department or office body containing a NUL byte (`\u0000`) is a `422`. Common codes:
+  `422` with `code: "validation_error"` and `details.errors[] = {loc, msg, type}`. A NUL byte
+  (`\u0000`) in any text the API receives (JSON body at any depth including object keys, query
+  string, path, form field) is a `422` with `loc` naming the place, never a `500`. The one
+  exception is `PUT /people/bulk`, where it is a per-row error (`invalid_row`). Common codes:
   `unauthorized`, `invalid_token`, `session_revoked`, `invalid_credentials`, `account_disabled`,
   `forbidden`, `module_disabled`, `consent_required`, `not_found`, `conflict` family
   (`email_taken`, `employee_code_taken`, `last_owner`, ...), `plan_limit_reached`, `rate_limited`
