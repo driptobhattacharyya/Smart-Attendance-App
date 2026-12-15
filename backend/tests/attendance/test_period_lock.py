@@ -689,21 +689,141 @@ async def test_a_locked_csv_keeps_its_office_after_the_office_changes(world, cli
     assert await export_rows(client, world, day) == before
 
 
-async def test_dashboard_trend_counts_people_disabled_since(world, client, owner_conn):
-    three, one = days_ago(3), days_ago(1)
-    uid = world.users["emp2"]["id"]
+async def dashboard_daily(client, world, who="admin"):
+    d = (await client.get(f"{API}/reports/dashboard", headers=world.headers[who])).json()
+    return {x["date"]: x for x in d["daily"]}
+
+
+async def employ_since(owner_conn, days: int = 30):
     await owner_conn.execute(
-        "UPDATE users SET created_at = $2 WHERE id = $1::uuid",
-        uid,
-        datetime.combine(three - timedelta(days=20), datetime.min.time(), UTC),
-    )
-    assert (await add_interval(client, world, three)).status_code == 201
+        "UPDATE users SET created_at = $1", datetime.now(UTC) - timedelta(days=days)
+    )  # people have rows only from their creation day
+
+
+async def disable_at(owner_conn, world, key, when: datetime):
     await owner_conn.execute(
         "UPDATE users SET status = 'disabled', disabled_at = $2 WHERE id = $1::uuid",
-        uid,
-        datetime.combine(one, datetime.min.time(), UTC) + timedelta(hours=12),
+        world.users[key]["id"],
+        when,
     )
-    d = (await client.get(f"{API}/reports/dashboard", headers=world.headers["admin"])).json()
-    by_day = {x["date"]: x for x in d["daily"]}
-    assert by_day[str(three)]["people"] == 1 and by_day[str(three)]["worked_minutes"] > 0
-    assert by_day[str(today())]["people"] == 0  # after the disabling day: not counted
+
+
+def noon(day: date) -> datetime:
+    return datetime.combine(day, datetime.min.time(), UTC) + timedelta(hours=12)
+
+
+async def test_dashboard_trend_counts_people_disabled_since(world, client, owner_conn):
+    await employ_since(owner_conn)
+    assert (await add_interval(client, world, days_ago(3))).status_code == 201
+    await disable_at(owner_conn, world, "emp2", noon(days_ago(1)))
+    by_day = await dashboard_daily(client, world)
+    assert (
+        by_day[str(days_ago(3))]["people"] == 1 and by_day[str(days_ago(3))]["worked_minutes"] > 0
+    )
+    assert by_day[str(today())]["people"] == 0
+
+
+async def test_dashboard_trend_computes_a_disabled_persons_day_with_no_stored_row(
+    world, client, owner_conn
+):
+    await employ_since(owner_conn)
+    assert (await add_interval(client, world, days_ago(3))).status_code == 201
+    await disable_at(owner_conn, world, "emp2", noon(days_ago(1)))
+    await owner_conn.execute(
+        "DELETE FROM attendance_days WHERE user_id = $1::uuid", world.users["emp2"]["id"]
+    )
+    by_day = await dashboard_daily(client, world)
+    assert (
+        by_day[str(days_ago(3))]["people"] == 1 and by_day[str(days_ago(3))]["worked_minutes"] > 0
+    )
+    assert by_day[str(days_ago(0))]["people"] == 0
+    # after the disabling day the person has no row at all
+    assert (await add_interval(client, world, days_ago(1))).status_code == 201
+    await owner_conn.execute(
+        "DELETE FROM attendance_days WHERE user_id = $1::uuid", world.users["emp2"]["id"]
+    )
+    await owner_conn.execute(
+        "UPDATE users SET disabled_at = $2 WHERE id = $1::uuid",
+        world.users["emp2"]["id"],
+        noon(days_ago(2)),
+    )
+    by_day = await dashboard_daily(client, world)
+    assert by_day[str(days_ago(1))]["people"] == 0
+    assert by_day[str(days_ago(3))]["people"] == 1
+
+
+async def test_dashboard_trend_of_a_manager_is_their_reporting_tree(world, client, owner_conn):
+    await employ_since(owner_conn)
+    for key in ("emp2", "outsider"):  # emp2 reports up to boss; outsider does not
+        assert (await add_interval(client, world, days_ago(3), key=key)).status_code == 201
+        await disable_at(owner_conn, world, key, noon(days_ago(1)))
+        await owner_conn.execute(
+            "DELETE FROM attendance_days WHERE user_id = $1::uuid", world.users[key]["id"]
+        )
+    day = str(days_ago(3))
+    assert (await dashboard_daily(client, world, "admin"))[day]["people"] == 2
+    assert (await dashboard_daily(client, world, "boss"))[day]["people"] == 1
+
+
+async def test_dashboard_trend_keeps_a_locked_day_to_its_stored_rows(world, client, owner_conn):
+    await employ_since(owner_conn)
+    for n in (5, 3):
+        assert (await add_interval(client, world, days_ago(n))).status_code == 201
+    assert (await set_lock(client, world, days_ago(4))).status_code == 200
+    await disable_at(owner_conn, world, "emp2", noon(days_ago(1)))
+    emp2 = world.users["emp2"]["id"]
+    by_day = await dashboard_daily(client, world)
+    assert by_day[str(days_ago(5))]["people"] == 1  # locked: its stored row
+    await owner_conn.execute("DELETE FROM attendance_days WHERE user_id = $1::uuid", emp2)
+    by_day = await dashboard_daily(client, world)
+    assert by_day[str(days_ago(5))]["people"] == 0  # locked: no stored row, nothing computed
+    assert by_day[str(days_ago(3))]["people"] == 1  # open: computed from the events
+
+
+async def test_dashboard_trend_of_a_person_disabled_then_re_enabled(world, client, owner_conn):
+    emp1 = world.users["emp1"]["id"]
+    for n in (10, 6, 3):
+        assert (await add_interval(client, world, days_ago(n), key="emp1")).status_code == 201
+    await owner_conn.execute(
+        "UPDATE users SET created_at = $2, disabled_at = $3, reenabled_at = $4 WHERE id = $1::uuid",
+        emp1,
+        noon(days_ago(20)),
+        noon(days_ago(8)),
+        noon(days_ago(4)),
+    )
+    by_day = await dashboard_daily(client, world)
+    # active again: every stored row counts, in or out of the gap, as before
+    assert [by_day[str(days_ago(n))]["people"] for n in (10, 6, 3)] == [1, 1, 1]
+
+
+async def test_dashboard_trend_computes_nothing_live_for_active_people(
+    world, client, owner_conn, monkeypatch
+):
+    from app.attendance import reports
+
+    await employ_since(owner_conn)
+    await disable_at(owner_conn, world, "outsider", noon(days_ago(5)))
+    asked = []
+    real = reports.compute_many
+
+    async def spy(db, items, *args, **kw):
+        asked.extend(u.id for u, _, _ in items)
+        return await real(db, items, *args, **kw)
+
+    monkeypatch.setattr(reports, "compute_many", spy)
+    await dashboard_daily(client, world)
+    assert asked and set(asked) == {world.users["outsider"]["id"]}
+
+
+async def test_dashboard_today_ignores_people_disabled_today(world, client, owner_conn):
+    await employ_since(owner_conn)
+    assert (await add_interval(client, world, days_ago(1))).status_code == 201
+    emp2 = world.users["emp2"]["id"]
+    await owner_conn.execute(  # a stored row for today, away 30 minutes, then the person leaves
+        "UPDATE attendance_days SET day = $2, away_minutes = 30 WHERE user_id = $1::uuid",
+        emp2,
+        today(),
+    )
+    await disable_at(owner_conn, world, "emp2", datetime.now(UTC))
+    today_cell = (await dashboard_daily(client, world))[str(today())]
+    assert today_cell["away_minutes"] == 0 and today_cell["people"] == 0

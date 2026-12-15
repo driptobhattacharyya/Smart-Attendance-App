@@ -313,15 +313,17 @@ async def dashboard(ctx: Ctx, day: date | None) -> dict[str, Any]:
         first + timedelta(days=i): {"worked_minutes": 0, "away_minutes": 0, "people": 0}
         for i in range(14)
     }
-    # The trend counts everyone with a day row on each day -- including people disabled since --
-    # by the timesheet's rule: a stored row, else a live record where ``has_day_row`` allows one.
+    # Past days count everyone with a day row that day -- including people disabled since -- by
+    # the timesheet's rule; today's cell stays active people only. Every event stores its day, so
+    # a past day with no row has no events: computing it live gives nothing for active people, and
+    # is only worth doing for the others (``missing_days``), who are few.
     people = list(
         (
             await ctx.db.execute(scoped_users(ctx, active_only=False).where(in_range(first, day)))
         ).scalars()
     )
     if people:
-        pids = [u.id for u in people]
+        active_ids = {u.id for u in people if u.status == "active"}
         stored_days = set()
         for uid, d, worked, away, st in await ctx.db.execute(
             select(
@@ -330,24 +332,19 @@ async def dashboard(ctx: Ctx, day: date | None) -> dict[str, Any]:
                 AttendanceDay.worked_minutes,
                 AttendanceDay.away_minutes,
                 AttendanceDay.status,
-            ).where(AttendanceDay.user_id.in_(pids), AttendanceDay.day.between(first, day))
+            ).where(
+                AttendanceDay.user_id.in_([u.id for u in people]),
+                AttendanceDay.day.between(first, day),
+            )
         ):
             stored_days.add((uid, d))
-            _add_trend(trend[d], worked, away, st)
+            if uid in active_ids or d < today:
+                _add_trend(trend[d], worked, away, st)
         lock = await locked_through(ctx.db, ctx.org_id)
-        missing = []
-        for u in people:
-            office = offices.get(u.office_id) if u.office_id else None
-            tz = _tz(office)
-            for d in trend:
-                if (
-                    (u.id, d) not in stored_days
-                    and d < local_date(now, tz)
-                    and (lock is None or d > lock)
-                    and has_day_row(u, d, tz)
-                ):
-                    missing.append((u, office, d))
+        gone = [u for u in people if u.id not in active_ids]
+        missing = missing_days(gone, list(trend), stored_days, lock, offices, now)
         for (_, d), r in (await compute_many(ctx.db, missing, now)).items():
+            # minutes are the record's; the timesheet shows 0 for live cells, so they differ
             _add_trend(trend[d], r.worked_minutes, r.away_minutes, r.status)
     if day == today and live_by_user:  # stored rows lag behind open sessions: use the live view
         trend[day] = {
@@ -619,6 +616,33 @@ def check_range(start: date, end: date) -> None:
         raise bad_request("range_too_large", f"At most {MAX_RANGE_DAYS} days at a time")
 
 
+def missing_days(
+    users: list[User],
+    days: list[date],
+    stored: Any,
+    lock: date | None,
+    offices: dict[uuid.UUID, Office],
+    now: datetime,
+) -> list[tuple[User, Office | None, date]]:
+    """The (person, office, day) cells with no stored row that are still read live: days that are
+    over in the person's office, not locked (a locked day is exactly its stored rows), and that
+    ``has_day_row`` allows. ``stored`` holds (user_id, day) pairs. Timesheet, CSV and dashboard."""
+    missing = []
+    for u in users:
+        office = offices.get(u.office_id) if u.office_id else None
+        tz = _tz(office)
+        today = local_date(now, tz)
+        missing.extend(
+            (u, office, d)
+            for d in days
+            if (u.id, d) not in stored
+            and d < today
+            and (lock is None or d > lock)
+            and has_day_row(u, d, tz)
+        )
+    return missing
+
+
 def in_range(start: date, end: date):
     """Who the timesheet lists: active people, and anyone else with a row in [start, end] --
     stored, or under ``has_day_row`` (a disabled person between creation and disabling, in their
@@ -677,19 +701,7 @@ async def timesheet(
             stored[(d.user_id, d.day)] = d
     # A locked day is never computed live: no stored row means no row.
     lock = await locked_through(ctx.db, ctx.org_id)
-    missing = []
-    for u in users:
-        office = offices.get(u.office_id) if u.office_id else None
-        tz = _tz(office)
-        today = local_date(now, tz)
-        for d in days:
-            if (
-                (u.id, d) not in stored
-                and d < today
-                and (lock is None or d > lock)
-                and has_day_row(u, d, tz)
-            ):
-                missing.append((u, office, d))
+    missing = missing_days(users, days, stored, lock, offices, now)
     filled = await compute_many(ctx.db, missing, now)
     rows = []
     for u in users:
@@ -812,19 +824,7 @@ async def export_csv(
     # Days with no stored row still count when they are over (as in timesheet): absent, leave...
     # except locked days, which are exactly their stored rows.
     lock = await locked_through(ctx.db, ctx.org_id)
-    missing = []
-    for u in users:
-        office = offices.get(u.office_id) if u.office_id else None
-        tz = _tz(office)
-        today = local_date(now, tz)
-        missing.extend(
-            (u, office, d)
-            for d in days
-            if (u.id, d) not in stored
-            and d < today
-            and (lock is None or d > lock)
-            and has_day_row(u, d, tz)
-        )
+    missing = missing_days(users, days, stored, lock, offices, now)
     filled = await compute_many(ctx.db, missing, now)
     total = len(stored) + len(filled)
     if total > MAX_EXPORT_ROWS:
