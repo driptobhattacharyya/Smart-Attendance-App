@@ -143,3 +143,30 @@ def test_clear_token_keeps_server_url(tmp_path):
     assert not cfg.paired and cfg.server_url == "https://custom.test/api/v1"
     saved = json.loads((tmp_path / "config.json").read_text())
     assert "token_enc" not in saved and "secret_enc" not in saved
+
+
+def test_pair_reply_server_time_seeds_the_skew(tmp_path):
+    seen = []
+    api = DeskApi("https://x.test", httpx.Client(transport=httpx.MockTransport(
+        lambda r: pair_reply(server_time="2026-01-01T12:00:00Z"))))
+    pair_device(make_store(tmp_path), api, "ABCD-2345", seen.append)
+    assert seen == [1767268800.0]
+
+
+def test_pair_without_server_time_is_fine(tmp_path):
+    seen = []
+    api = DeskApi("https://x.test", httpx.Client(transport=httpx.MockTransport(
+        lambda r: pair_reply())))
+    pair_device(make_store(tmp_path), api, "ABCD-2345", seen.append)
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "status, text",
+    [(403, "suspended"), (422, "Check it"), (429, "15 minutes")],
+)
+def test_pair_error_messages_are_specific(tmp_path, status, text):
+    api = DeskApi("https://x.test", httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(status, json={}))))
+    with pytest.raises(ApiError, match=text):
+        pair_device(make_store(tmp_path), api, "ABCD-2345")

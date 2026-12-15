@@ -40,6 +40,7 @@ class PairResult:
     beacon_name: str
     employee_name: str | None
     heartbeat_interval: int
+    server_unix: float | None  # the server clock at the reply
 
     def __repr__(self) -> str:  # keep secrets out of tracebacks and debug output
         return f"PairResult(beacon_uuid={self.beacon_uuid!r}, beacon_name={self.beacon_name!r})"
@@ -70,7 +71,15 @@ class DeskApi:
         if r.status_code == 404:
             raise InvalidCode("Invalid or expired code")
         if r.status_code == 429:
-            raise ApiError("Too many attempts. Wait a minute and try again.")
+            # The server counts failures per address over 15 minutes (desk_system.pair_device).
+            raise ApiError("Too many attempts from this network. Try again in about 15 minutes.")
+        if r.status_code == 403:  # also what the proxy answers when it rejects the request
+            raise ApiError(
+                "The server refused pairing. The organization may be suspended; "
+                "ask your administrator."
+            )
+        if r.status_code == 422:
+            raise ApiError("The server did not accept that code. Check it and try again.")
         if r.status_code >= 500:
             raise ServerUnreachable(f"Server error {r.status_code}")
         if r.status_code not in (200, 201):
@@ -89,6 +98,7 @@ class DeskApi:
                 beacon_name=b.get("name") or "this desk",
                 employee_name=emp.get("name") if emp else None,
                 heartbeat_interval=int(d.get("heartbeat_interval_seconds", 60)),
+                server_unix=_parse_server_time(d.get("server_time")),
             )
         except (KeyError, ValueError, TypeError, AttributeError, binascii.Error) as exc:
             # Message only: the reply body may contain the secret.
