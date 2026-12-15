@@ -179,3 +179,33 @@ async def test_plan_limit_max_employees_is_enforced(cluster):
         blocked = await c.post(f"{API}/people/{created[0].json()['id']}/enable", headers=h)
         assert blocked.status_code == 403
     await app.state.db.dispose()
+
+
+async def test_refused_signup_never_reaches_the_hasher(cluster, monkeypatch):
+    import httpx
+
+    from app.core.security import PasswordHasher
+    from app.main import create_app
+
+    from .conftest import make_settings
+
+    calls = []
+    real = PasswordHasher.hash
+
+    async def counting(self, password):
+        calls.append(password)
+        return await real(self, password)
+
+    monkeypatch.setattr(PasswordHasher, "hash", counting)
+    app = create_app(make_settings(cluster, signup_max_per_hour=1))
+    transport = httpx.ASGITransport(app=app, client=("198.51.100.8", 1))
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        codes = []
+        for email in ("a@example.com", "b@example.com", "a@example.com"):
+            r = await c.post(
+                f"{API}/orgs/signup",
+                json={"org_name": "Org X", "name": "X", "email": email, "password": PASSWORD},
+            )
+            codes.append(r.status_code)
+    await app.state.db.dispose()
+    assert codes == [201, 429, 429] and len(calls) == 1
