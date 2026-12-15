@@ -118,7 +118,7 @@ async def resend_invite(user_id: uuid.UUID, ctx: Manager):
 
 @router.get("/people/{user_id}/sessions", response_model=list[SessionOut])
 async def person_sessions(user_id: uuid.UUID, ctx: Manager):
-    user = await service.get_user(ctx, user_id)
+    user = await service.get_user_for_sessions(ctx, user_id)
     return await list_sessions(ctx, user.id)
 
 

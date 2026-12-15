@@ -274,3 +274,17 @@ async def test_invite_mail_is_limited_per_organization(org, client, mailbox, mon
         f"{API}/people", json={"name": "P9", "email": "p9@example.com"}, headers=org.owner_headers
     )
     assert r.status_code == 429 and mailbox.to("p9@example.com") == []
+
+
+async def test_admin_cannot_revoke_or_list_owner_sessions(team_org, client):
+    owner_id, h = team_org.users["owner"]["id"], team_org.headers["admin"]
+    assert (await client.get(f"{API}/people/{owner_id}/sessions", headers=h)).status_code == 403
+    assert (
+        await client.post(f"{API}/people/{owner_id}/revoke-sessions", headers=h)
+    ).status_code == 403
+    still = await client.get(f"{API}/people/me", headers=team_org.owner_headers)
+    assert still.status_code == 200
+    mine = team_org.users["emp1"]["id"]  # other people are still reachable
+    assert (await client.get(f"{API}/people/{mine}/sessions", headers=h)).status_code == 200
+    own = await client.get(f"{API}/people/{owner_id}/sessions", headers=team_org.owner_headers)
+    assert own.status_code == 200
