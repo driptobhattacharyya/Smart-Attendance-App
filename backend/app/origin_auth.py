@@ -11,6 +11,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 HEADER = b"x-origin-auth"
+# Set in ``scope["state"]`` once the secret matched; ``auth.deps.client_ip`` trusts the proxy's
+# address header only then.
+ORIGIN_VERIFIED = "origin_verified"
 EXEMPT_PATHS = {"/api/v1/health"}
 # EventBridge cannot send X-Origin-Auth; these routes check INTERNAL_JOB_SECRET themselves.
 EXEMPT_PREFIXES = ("/api/v1/internal/jobs/",)
@@ -30,6 +33,7 @@ class OriginAuthMiddleware:
             return
         supplied = next((v for k, v in scope["headers"] if k == HEADER), b"")
         if hmac.compare_digest(supplied, self._secret):
+            scope.setdefault("state", {})[ORIGIN_VERIFIED] = True
             await self.app(scope, receive, send)
             return
         if scope["type"] == "http":

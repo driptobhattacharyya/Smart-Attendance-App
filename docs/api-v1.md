@@ -63,6 +63,7 @@ plan_limit_reached`).
 | POST | `/auth/consent/withdraw` | auth | | `{message}` |
 
 Login is rate limited to 10 failures per 15 minutes per e-mail (or org+code) and per IP, then `429`.
+API keys: 20 failed key lookups (unknown, revoked, expired or malformed `atk_` token) per client address per 15 minutes, then `429 rate_limited` with `Retry-After: 900` for every key request from that address (a valid key too) until the window passes. Other addresses are not affected. The client address is `CF-Connecting-IP` when the request passed the proxy's origin auth, otherwise the socket peer.
 `consent_required` is true until the user accepts the org's current consent version.
 Attendance and face endpoints answer `403 consent_required` otherwise. Withdrawing consent also
 checks the user out (`check_out`, source `system`).
