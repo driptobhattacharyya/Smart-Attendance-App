@@ -33,6 +33,8 @@ export type SessionOut = {
   started_at: string;
   ended_at: string | null;
   source: "app" | "request" | string;
+  /** True while the server has the session open. */
+  open: boolean;
   /** "remote" for a work-from-home session. */
   mode?: "onsite" | "remote";
   minutes: number;
@@ -40,6 +42,15 @@ export type SessionOut = {
   away_minutes?: number;
   state?: PresenceState | null;
 };
+
+/**
+ * The app reports presence (heartbeats, background tracking) for a session the server has open.
+ * Contract v2 also had sessions made from approved requests (`source: "request"`), which must not
+ * be heart-beaten; in API v1 only the app's own check-in opens a session (corrections and approved
+ * requests add closed intervals), so the open flag is the whole test.
+ */
+export const isTrackedSession = (session: SessionOut | null | undefined): session is SessionOut =>
+  session?.open === true;
 
 export type AttendanceStatus = {
   session: SessionOut | null;

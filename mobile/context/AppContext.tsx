@@ -26,6 +26,7 @@ import {
   checkIn as postCheckIn,
   checkOut as postCheckOut,
   fetchStatus,
+  isTrackedSession,
   PresenceState,
   SessionOut,
 } from "@/lib/attendanceApi";
@@ -416,7 +417,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Run the background task only while checked in (and allowed to).
   useEffect(() => {
     if (!isLoggedIn) return;
-    if (!consentRequired && openSession?.source === "app" && locationPermissions.background) {
+    if (!consentRequired && isTrackedSession(openSession) && locationPermissions.background) {
       startBackgroundTracking(heartbeatSeconds).catch((e) => console.warn("Background tracking failed", e));
     } else {
       stopBackgroundTracking();
@@ -425,7 +426,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     isLoggedIn,
     consentRequired,
     openSession?.id,
-    openSession?.source,
+    openSession?.open,
     locationPermissions.background,
     heartbeatSeconds,
   ]);
@@ -494,7 +495,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (remoteRequested) checkIn("remote");
       else if (effectivelyInside) checkIn("onsite");
     }
-    if (geofenceEnabled && !isInsideGeofence && openSession && openSession.source === "app" && !isRemoteSession) {
+    if (geofenceEnabled && !isInsideGeofence && isTrackedSession(openSession) && !isRemoteSession) {
       checkOut();
     }
   }, [
@@ -519,7 +520,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // ---- foreground heartbeats --------------------------------------------
 
-  const sessionId = openSession?.source === "app" ? openSession.id : null;
+  const sessionId = isTrackedSession(openSession) ? openSession.id : null;
 
   useEffect(() => {
     if (!isLoggedIn || consentRequired || !sessionId) return;
