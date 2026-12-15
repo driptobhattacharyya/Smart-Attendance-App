@@ -143,6 +143,16 @@ class Settings(BaseSettings):
             raise RuntimeError("Set DATA_KEY (base64 of 32 random bytes) outside development")
         if self.email_backend == "console":
             raise RuntimeError("Set EMAIL_BACKEND=smtp outside development: console logs links")
+        from ..face.config import FaceConfig  # the face package reads its own FACE_* variables
+
+        if FaceConfig.from_env().passive_mode == "auto":
+            raise RuntimeError(
+                "Set FACE_PASSIVE_LIVENESS=on or off outside development (auto silently runs "
+                "without anti-spoofing when the model is missing). on: the MiniFASNet model files "
+                "must be in FACE_MODELS_DIR, otherwise every face check answers 503. off: no "
+                "passive anti-spoofing (a video of the person on a screen can pass the face "
+                "check); every verification and enrolment records passive_liveness=off."
+            )
 
 
 @lru_cache

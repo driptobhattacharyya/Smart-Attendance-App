@@ -219,3 +219,40 @@ async def test_withdrawing_consent_deletes_the_face_template(world, client, owne
         await client.get(f"{API}/audit?action=consent.withdraw", headers=world.owner_headers)
     ).json()["items"]
     assert audit[0]["after"] == {"face_deleted": True}
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+async def test_passive_liveness_with_the_model_absent(
+    world, client, app, monkeypatch, tmp_path, owner_conn, mode
+):
+    """The real configuration path (env -> FaceConfig -> build_opencv_provider ->
+    load_spoof_detector) with no anti-spoofing model on disk; only the YuNet/SFace engine is fake."""
+    from app.face import providers
+    from tests.face.fakes import FakeEngine
+
+    monkeypatch.setenv("FACE_PASSIVE_LIVENESS", mode)
+    monkeypatch.setenv("FACE_MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(providers, "OpenCVEngine", lambda models_dir, cfg: FakeEngine())
+    app.state.face_provider = None
+    app.state.face_config = None
+    r = await verify_face(client, world, "emp1")
+    if mode == "on":  # fails closed: no face check passes without the model
+        assert r.status_code == 503 and err(r) == "face_unavailable"
+        assert (
+            await owner_conn.fetchval(
+                "SELECT count(*) FROM attendance_events WHERE type='face_verified'"
+            )
+            == 0
+        )
+        return
+    assert r.status_code == 200, r.text
+    payload = await owner_conn.fetchval(
+        "SELECT payload FROM attendance_events WHERE type='face_verified'"
+    )
+    assert '"passive_liveness": "off"' in payload
+    assert (await client.delete(f"{API}/face/me", headers=world.headers["emp1"])).status_code == 204
+    await enroll(client, world, "emp1")
+    audit = (
+        await client.get(f"{API}/audit?action=face.enroll", headers=world.owner_headers)
+    ).json()["items"]
+    assert audit[0]["after"]["passive_liveness"] == "off"

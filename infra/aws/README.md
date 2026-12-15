@@ -27,7 +27,7 @@ sam build                      # builds backend/Dockerfile.lambda for arm64
 sam deploy --guided            # answers below
 ```
 
-Guided prompts: stack name `attendify-api`, region `ap-south-1`, paste the secrets, `EmailFrom`, `SmtpHost` and `SmtpPort`, `AllowSignup` as you like, accept "Allow SAM CLI IAM role creation" (`CAPABILITY_IAM`), "Create managed ECR repositories" yes, "Lambda Function URL has no authentication, is this okay" yes (the shared secret protects it), save arguments to `samconfig.toml` yes. SAM never writes the secrets to `samconfig.toml` (they are `NoEcho`); the committed `samconfig.toml` holds only non-secret defaults.
+Guided prompts: stack name `attendify-api`, region `ap-south-1`, paste the secrets, `EmailFrom`, `SmtpHost` and `SmtpPort`, `FacePassiveLiveness` (`on` or `off`), `AllowSignup` as you like, accept "Allow SAM CLI IAM role creation" (`CAPABILITY_IAM`), "Create managed ECR repositories" yes, "Lambda Function URL has no authentication, is this okay" yes (the shared secret protects it), save arguments to `samconfig.toml` yes. SAM never writes the secrets to `samconfig.toml` (they are `NoEcho`); the committed `samconfig.toml` holds only non-secret defaults.
 
 Non-interactive equivalent (this is what CI runs):
 
@@ -37,8 +37,13 @@ sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
     DataKey="$DATA_KEY" InternalJobSecret="$INTERNAL_JOB_SECRET" \
     JwtSecret="$JWT_SECRET" OriginSecret="$ORIGIN_SECRET" \
     EmailFrom="$EMAIL_FROM" SmtpHost="$SMTP_HOST" SmtpPort="${SMTP_PORT:-587}" \
-    SmtpUsername="$SMTP_USERNAME" SmtpPassword="$SMTP_PASSWORD"
+    SmtpUsername="$SMTP_USERNAME" SmtpPassword="$SMTP_PASSWORD" \
+    FacePassiveLiveness="$FACE_PASSIVE_LIVENESS"
 ```
+
+`FacePassiveLiveness` (`on` or `off`, no default; CI reads the repository variable
+`FACE_PASSIVE_LIVENESS`) sets `FACE_PASSIVE_LIVENESS`. The backend refuses to start in production
+without an explicit choice; see `docs/deploy.md` section 3a for what each value means.
 
 ## E-mail
 

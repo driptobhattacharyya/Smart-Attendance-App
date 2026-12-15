@@ -203,7 +203,8 @@ def test_crypto_roundtrip_binds_to_aad_and_key():
             crypto.decrypt(bad_key, blob, aad)
 
 
-def test_settings_validation_and_production_guards():
+def test_settings_validation_and_production_guards(monkeypatch):
+    monkeypatch.setenv("FACE_PASSIVE_LIVENESS", "on")
     with pytest.raises(ValueError):
         Settings(_env_file=None, data_key=base64.b64encode(b"short").decode())
     assert Settings(_env_file=None, database_url="postgresql://u@h/db").database_url.startswith(
@@ -220,6 +221,16 @@ def test_settings_validation_and_production_guards():
         email_backend="smtp",
     )
     ok.assert_production_ready()
+    # Passive liveness must be an explicit choice in production: never the silent ``auto``.
+    monkeypatch.setenv("FACE_PASSIVE_LIVENESS", "off")
+    ok.assert_production_ready()
+    for value in ("auto", None):
+        if value is None:
+            monkeypatch.delenv("FACE_PASSIVE_LIVENESS")
+        else:
+            monkeypatch.setenv("FACE_PASSIVE_LIVENESS", value)
+        with pytest.raises(RuntimeError, match="FACE_PASSIVE_LIVENESS=on or off"):
+            ok.assert_production_ready()
 
 
 async def test_origin_secret_middleware(cluster, monkeypatch):

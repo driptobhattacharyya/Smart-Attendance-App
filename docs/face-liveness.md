@@ -50,8 +50,14 @@ over 3 classes, class 1 = real, averaged over both models. Run through `cv2.dnn`
 dependency) instead of onnxruntime to keep the Lambda image small.
 
 `FACE_PASSIVE_LIVENESS=auto|on|off`: `auto` enables iff both model files exist in
-`FACE_MODELS_DIR`; `on` raises `SpoofModelMissingError` at startup if missing (call
-`build_opencv_provider()` at boot); `off` disables.
+`FACE_MODELS_DIR`; `on` raises `SpoofModelMissingError` when the provider is built if they are
+missing (the API builds it on the first face request and answers `503 face_unavailable` to every
+face request until the files exist: fails closed); `off` disables. Outside development
+`assert_production_ready` refuses `auto` (and an unset value) at startup, so production is always an
+explicit `on` or `off`. No build ships the model today (`scripts/download_models.sh` has
+placeholder checksums and needs `FACE_ANTISPOOF=1`). With `off`, every `face_verified` event
+payload and every `face.enroll` audit row carries `"passive_liveness": "off"` (`"on"` when the
+model ran), so an administrator can see which checks ran.
 
 **Unverified:** the models were not available when this was written. Preprocessing and
 postprocessing are from memory of the original repo; cv2.dnn compatibility of the ONNX export, the

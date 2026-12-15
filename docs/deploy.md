@@ -63,6 +63,15 @@ The backend sends invite and password-reset e-mail. With `ENVIRONMENT=production
 
 Write down: **EMAIL_FROM** (for example `Attendify <no-reply@example.com>`), **SMTP_HOST**, **SMTP_PORT** (587 for STARTTLS, 465 for implicit TLS; default 587), **SMTP_USERNAME**, **SMTP_PASSWORD**. They map to the SAM parameters `EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpUsername`, `SmtpPassword`. The backend verifies the server certificate and refuses to send a login over an unencrypted connection to a remote host.
 
+## 3a. Face anti-spoofing: choose on or off
+
+With `ENVIRONMENT=production` the backend refuses to start unless `FACE_PASSIVE_LIVENESS` is `on` or `off` (SAM parameter `FacePassiveLiveness`, no default). The old default `auto` ran without anti-spoofing whenever the model files were missing, without telling anyone, and no build ships them today.
+
+- `on`: the passive anti-spoofing model (MiniFASNet) must be in the image (`FACE_MODELS_DIR`). Without it every face check answers `503 face_unavailable`, so nobody can check in where the face is required. Its licence, download source and checksums are not settled (`backend/scripts/download_models.sh`), so the current images do not contain it.
+- `off`: face checks run with the identity match and the head-turn challenge only. A video of the person played on a screen can pass. Every `face_verified` event and every `face.enroll` audit row records `"passive_liveness": "off"`, so administrators see it in the day's events and in the audit log.
+
+Choose `off` only knowingly, and tell the organisations that use work from home: there the face check is the only proof of who checked in.
+
 ## 4. Deploy the API to AWS
 
 ```bash
@@ -72,7 +81,7 @@ sam build
 sam deploy --guided          # stack attendify-api, region ap-south-1
 ```
 
-The prompts ask for the template parameters: `DatabaseUrl`, `DatabaseSystemUrl`, `DataKey`, `InternalJobSecret`, `JwtSecret`, `OriginSecret`, `EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpUsername`, `SmtpPassword`, plus `AllowSignup` and `PublicOrigin` (defaults exist). Answers to the other prompts are in `infra/aws/README.md`. When it finishes, copy the `FunctionUrl` output (it looks like `https://abcd1234.lambda-url.ap-south-1.on.aws/`).
+The prompts ask for the template parameters: `DatabaseUrl`, `DatabaseSystemUrl`, `DataKey`, `InternalJobSecret`, `JwtSecret`, `OriginSecret`, `EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpUsername`, `SmtpPassword`, `FacePassiveLiveness` (section 3a), plus `AllowSignup` and `PublicOrigin` (defaults exist). Answers to the other prompts are in `infra/aws/README.md`. When it finishes, copy the `FunctionUrl` output (it looks like `https://abcd1234.lambda-url.ap-south-1.on.aws/`).
 
 The stack also creates three EventBridge schedules: `close-stale-sessions` every 5 minutes, `deliver-webhooks` every minute and `retention` daily.
 
@@ -84,7 +93,7 @@ curl -s $URL/api/v1/health                                                    # 
 curl -s -o /dev/null -w "%{http_code}\n" $URL/api/v1/people/me               # 403 (no secret: working as intended)
 ```
 
-`503` with `"database":"down"` means the app cannot reach PostgreSQL: check `DatabaseUrl`. The first call after idle can take several seconds (cold start). The Docker image bakes in the OpenCV face models.
+`503` with `"database":"down"` means the app cannot reach PostgreSQL: check `DatabaseUrl`. The first call after idle can take several seconds (cold start). The Docker image bakes in the OpenCV face detection and recognition models, not the anti-spoofing model (section 3a).
 
 Write down: **API_ORIGIN** (the Function URL).
 
@@ -128,7 +137,7 @@ Once your organization exists, consider redeploying with `AllowSignup=false` so 
 
 1. Create the AWS OIDC deploy role as described in `infra/aws/README.md` ("Continuous deployment").
 2. GitHub repo, Settings, Secrets and variables, Actions:
-   - Variables: `AWS_DEPLOY_ROLE_ARN`, `EMAIL_FROM`, `SMTP_HOST`, and optionally `SMTP_PORT` (defaults to 587).
+   - Variables: `AWS_DEPLOY_ROLE_ARN`, `EMAIL_FROM`, `SMTP_HOST`, `FACE_PASSIVE_LIVENESS` (`on` or `off`, section 3a; the deploy fails without it), and optionally `SMTP_PORT` (defaults to 587).
    - Secrets for the backend: `DATABASE_URL`, `DATABASE_SYSTEM_URL`, `DATABASE_MIGRATION_URL`, `DATA_KEY`, `INTERNAL_JOB_SECRET`, `JWT_SECRET`, `ORIGIN_SECRET`, `SMTP_USERNAME`, `SMTP_PASSWORD`. Optional: `ATTENDIFY_APP_PASSWORD`, `ATTENDIFY_SYSTEM_PASSWORD`.
    - Secrets for the admin panel: `CLOUDFLARE_API_TOKEN` (a token that can edit Cloudflare Pages) and `CLOUDFLARE_ACCOUNT_ID`.
    - Secret for mobile builds: `EXPO_TOKEN` (an access token from expo.dev).

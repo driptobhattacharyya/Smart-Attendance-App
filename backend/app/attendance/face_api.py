@@ -84,6 +84,11 @@ async def get_provider(ctx: Ctx):
     return provider
 
 
+def passive_state(provider) -> str:
+    """Recorded with every verification and enrolment: "off" means no anti-spoofing model ran."""
+    return "on" if getattr(provider, "passive_enabled", False) else "off"
+
+
 async def _run(fn, *args):
     def call():
         with _PROVIDER_LOCK:
@@ -167,7 +172,12 @@ async def enroll(ctx: Ctx, files: list[UploadFile]) -> dict[str, Any]:
         "face.enroll",
         "user",
         ctx.user_id,
-        after={"provider": row.provider, "model": row.model, "frames_used": row.frames_used},
+        after={
+            "provider": row.provider,
+            "model": row.model,
+            "frames_used": row.frames_used,
+            "passive_liveness": passive_state(provider),
+        },
     )
     return face_status_body(row)
 
@@ -280,6 +290,7 @@ async def verify(ctx: Ctx, token: str, files: list[UploadFile]) -> JSONResponse:
             "liveness_score": round(result.liveness_score, 4),
             "action": challenge.action,
             "challenge_id": challenge.id,
+            "passive_liveness": passive_state(provider),
         },
         actor_user_id=ctx.user_id,
     )

@@ -82,6 +82,8 @@ jobs:
           EMAIL_FROM: ${{ vars.EMAIL_FROM }}
           SMTP_HOST: ${{ vars.SMTP_HOST }}
           SMTP_PORT: ${{ vars.SMTP_PORT }}
+          # on or off, no default: docs/deploy.md section 3a. Unset fails the deploy.
+          FACE_PASSIVE_LIVENESS: ${{ vars.FACE_PASSIVE_LIVENESS }}
         run: |
           sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
             --parameter-overrides \
@@ -95,7 +97,8 @@ jobs:
               "SmtpHost=${SMTP_HOST}" \
               "SmtpPort=${SMTP_PORT:-587}" \
               "SmtpUsername=${SMTP_USERNAME}" \
-              "SmtpPassword=${SMTP_PASSWORD}"
+              "SmtpPassword=${SMTP_PASSWORD}" \
+              "FacePassiveLiveness=${FACE_PASSIVE_LIVENESS}"
 
       - name: Smoke test
         run: |
