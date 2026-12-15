@@ -415,3 +415,26 @@ async def test_google_verifier_fails_closed_when_google_is_down(cluster):
 def test_play_integrity_needs_configuration(cluster):
     with pytest.raises(RuntimeError):
         GooglePlayIntegrityVerifier(make_settings(cluster, play_integrity_enabled=True))
+
+
+async def test_retention_strips_remote_check_in_coordinates(world, client, clock, owner_conn):
+    await client.patch(f"{API}/org", json={"modules": {"wfh": True}}, headers=world.owner_headers)
+    today = (await client.get(f"{API}/attendance/status", headers=world.headers["emp1"])).json()[
+        "today"
+    ]["day"]
+    await client.post(
+        f"{API}/attendance/policies",
+        json={"effective_from": today, "rules": {"wfh_weekdays": list(range(7))}},
+        headers=world.owner_headers,
+    )
+    r = await check_in(client, world, "emp1", json={"mode": "remote"})
+    assert r.status_code == 201, r.text
+    clock.advance(days=120)
+    r = await client.post(f"{API}/internal/jobs/retention", headers=JOB)
+    assert r.json()["events_stripped"] == 1
+    after = json.loads(
+        await owner_conn.fetchval(
+            "SELECT payload FROM attendance_events WHERE type='remote_check_in'"
+        )
+    )
+    assert "lat" not in after["location"] and after["coords_stripped"] is True

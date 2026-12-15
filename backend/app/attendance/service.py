@@ -336,7 +336,13 @@ async def _check_in(ctx: Ctx, data: CheckInIn) -> CheckInOut:
         raise await _reject(ctx, exc) from exc
 
     location_payload: dict[str, Any] | None = None
-    if not remote:
+    if remote:
+        # Evidence only: no geofence and no distance. Location stays optional for remote.
+        if (loc := data.location) is not None:
+            if (problem := location_problem(loc, rules, now)) is not None:
+                raise await _reject(ctx, problem.to_error())
+            location_payload = {"lat": loc.lat, "lon": loc.lon, "accuracy_m": loc.accuracy_m}
+    else:
         geofence = bool(modules.get("geofence") and rules.require_geofence)
         loc = require_location(data.location) if geofence else data.location
         if loc is not None:
@@ -465,6 +471,22 @@ async def _heartbeat(ctx: Ctx, data: HeartbeatIn) -> tuple[int, Any]:
 
     if remote:
         new_state, reason = "present", "remote"
+        loc = data.location
+        if (
+            data.device
+            and data.device.rooted
+            and ctx.org.settings.get("block_rooted_devices", True)
+        ):
+            new_state, reason = "outside", "rooted_device"
+            close_reason = reason
+        elif loc is not None:
+            accuracy = loc.accuracy_m
+            problem = location_problem(loc, rules, now)
+            if problem is not None and problem.code == "mock_location":
+                mock, new_state, reason = True, "outside", "mock_location"
+                close_reason = reason
+            elif problem is not None:
+                unreliable, reason = True, "location_unreliable"  # keeps the session, as in office
     else:
         geofence = bool(modules.get("geofence") and rules.require_geofence)
         loc = data.location
