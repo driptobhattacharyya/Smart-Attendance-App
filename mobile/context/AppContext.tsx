@@ -464,7 +464,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           setAttendanceMessage("Could not get your location. Turn on location services and try again.");
           return;
         }
-        const trust = await collectTrust(position);
+        const trust = await collectTrust(position, true);
         // One key per attempt: the HTTP client reuses it if it has to retry.
         await postCheckIn(buildCheckInBody({ trust, beacons: currentReadings(), mode }), newIdempotencyKey());
         setAttendanceMessage("Checked in");

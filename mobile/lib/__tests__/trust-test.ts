@@ -47,6 +47,15 @@ describe("device evidence", () => {
       buildDeviceEvidence({ platform: "android", appVersion: "1.2.3", rooted: true, integrityToken: "tok" })
     ).toEqual({ platform: "android", app_version: "1.2.3", rooted: true, integrity_token: "tok" });
   });
+
+  it("sends the nonce the token was requested with, and no nonce without a token", () => {
+    expect(
+      buildDeviceEvidence({ platform: "android", appVersion: "1", rooted: false, integrityToken: "tok", integrityNonce: "n1" })
+    ).toMatchObject({ integrity_token: "tok", integrity_nonce: "n1" });
+    expect(
+      buildDeviceEvidence({ platform: "android", appVersion: "1", rooted: false, integrityNonce: "n1" })
+    ).not.toHaveProperty("integrity_nonce");
+  });
 });
 
 describe("request bodies carry the trust payload", () => {

@@ -2,7 +2,7 @@
 // heartbeat; the SERVER decides what to do with it. Nothing here blocks the user.
 //
 //   location {lat, lon, accuracy_m, mock, captured_at}
-//   device   {platform, app_version, rooted, integrity_token?}
+//   device   {platform, app_version, rooted, integrity_token?, integrity_nonce?}
 //
 // Pure builders only: the native checks live in lib/deviceIntegrity.ts.
 
@@ -21,6 +21,8 @@ export type DeviceEvidence = {
   app_version: string;
   rooted: boolean;
   integrity_token?: string;
+  /** The server nonce (GET /attendance/integrity-nonce) the token was requested with. */
+  integrity_nonce?: string;
 };
 
 export type TrustPayload = { location: LocationEvidence; device: DeviceEvidence };
@@ -49,13 +51,17 @@ export function buildDeviceEvidence(input: {
   appVersion: string;
   rooted: boolean;
   integrityToken?: string | null;
+  integrityNonce?: string | null;
 }): DeviceEvidence {
   const device: DeviceEvidence = {
     platform: input.platform,
     app_version: input.appVersion,
     rooted: input.rooted,
   };
-  if (input.integrityToken) device.integrity_token = input.integrityToken;
+  if (input.integrityToken) {
+    device.integrity_token = input.integrityToken;
+    if (input.integrityNonce) device.integrity_nonce = input.integrityNonce;
+  }
   return device;
 }
 
