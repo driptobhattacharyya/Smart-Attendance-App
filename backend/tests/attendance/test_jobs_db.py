@@ -434,4 +434,5 @@ async def test_retention_strips_remote_check_in_coordinates(world, client, clock
             "SELECT payload FROM attendance_events WHERE type='remote_check_in'"
         )
     )
-    assert "lat" not in after["location"] and after["coords_stripped"] is True
+    assert "lat" not in after["location"] and "lon" not in after["location"]
+    assert after["coords_stripped"] is True

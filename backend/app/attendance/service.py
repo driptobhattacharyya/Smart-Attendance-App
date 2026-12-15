@@ -338,10 +338,14 @@ async def _check_in(ctx: Ctx, data: CheckInIn) -> CheckInOut:
     location_payload: dict[str, Any] | None = None
     if remote:
         # Evidence only: no geofence and no distance. Location stays optional for remote.
+        # Only a mock fix is refused; a stale or inaccurate one is recorded as `problem`.
         if (loc := data.location) is not None:
-            if (problem := location_problem(loc, rules, now)) is not None:
+            problem = location_problem(loc, rules, now)
+            if problem is not None and problem.code == "mock_location":
                 raise await _reject(ctx, problem.to_error())
             location_payload = {"lat": loc.lat, "lon": loc.lon, "accuracy_m": loc.accuracy_m}
+            if problem is not None:
+                location_payload["problem"] = problem.code
     else:
         geofence = bool(modules.get("geofence") and rules.require_geofence)
         loc = require_location(data.location) if geofence else data.location
