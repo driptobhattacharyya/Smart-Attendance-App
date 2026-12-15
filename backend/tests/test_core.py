@@ -218,6 +218,7 @@ def test_settings_validation_and_production_guards():
         jwt_secret="x" * 40,
         data_key=base64.b64encode(os.urandom(32)).decode(),
         email_backend="smtp",
+        smtp_host="smtp.example.test",
     )
     ok.assert_production_ready()
 

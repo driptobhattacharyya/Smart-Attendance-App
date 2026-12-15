@@ -59,7 +59,7 @@ The three token outputs are **JWT_SECRET**, **ORIGIN_SECRET** and **INTERNAL_JOB
 
 ## 3. E-mail (SMTP)
 
-The backend sends invite and password-reset e-mail. With `ENVIRONMENT=production` it refuses to start if `EMAIL_BACKEND=console`, and the SAM template sets `ENVIRONMENT=production`. You therefore need an SMTP server before the first deploy. Any provider works. Amazon SES is one choice: create SMTP credentials in the SES console (these are not IAM access keys) and verify your sender address or domain. Confirm the current SES steps and sandbox limits in the AWS documentation.
+The backend sends invite and password-reset e-mail. With `ENVIRONMENT=production` it refuses to start if `EMAIL_BACKEND=console` or `SMTP_HOST` is empty, and the SAM template sets `ENVIRONMENT=production`. You therefore need an SMTP server before the first deploy. Any provider works. Amazon SES is one choice: create SMTP credentials in the SES console (these are not IAM access keys) and verify your sender address or domain. Confirm the current SES steps and sandbox limits in the AWS documentation.
 
 Write down: **EMAIL_FROM** (for example `Attendify <no-reply@example.com>`), **SMTP_HOST**, **SMTP_PORT** (587 for STARTTLS, 465 for implicit TLS; default 587), **SMTP_USERNAME**, **SMTP_PASSWORD**. They map to the SAM parameters `EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpUsername`, `SmtpPassword`. The backend verifies the server certificate and refuses to send a login over an unencrypted connection to a remote host.
 
@@ -74,7 +74,7 @@ sam deploy --guided          # stack attendify-api, region ap-south-1
 
 The prompts ask for the template parameters: `DatabaseUrl`, `DatabaseSystemUrl`, `DataKey`, `InternalJobSecret`, `JwtSecret`, `OriginSecret`, `EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpUsername`, `SmtpPassword`, plus `AllowSignup` and `PublicOrigin` (defaults exist). Answers to the other prompts are in `infra/aws/README.md`. When it finishes, copy the `FunctionUrl` output (it looks like `https://abcd1234.lambda-url.ap-south-1.on.aws/`).
 
-The stack also creates three EventBridge schedules: `close-stale-sessions` every 5 minutes, `deliver-webhooks` every minute and `retention` daily.
+The stack also creates four EventBridge schedules: `close-stale-sessions` every 5 minutes, `deliver-webhooks` every minute, and `retention` and `recompute` daily (`recompute` rebuilds the last 3 UTC days so absences get recorded).
 
 Check it:
 
