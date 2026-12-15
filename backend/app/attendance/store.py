@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, delete, exists, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, selectinload
 
 from ..core.errors import bad_request, conflict
 from ..core.security import utcnow
@@ -103,21 +103,26 @@ def local_date(instant: datetime, timezone: str) -> date:
 
 def has_day_row(user: User, day: date, timezone: str) -> bool:
     """The one rule for which days a person has an attendance row when none is stored: from the
-    local day they were created through the local day they were disabled, inclusive; someone
-    re-enabled has none strictly between the disable day and the re-enable day. Invited people have
+    local day they were created through the local day they were disabled, inclusive; for each time
+    they were disabled and later re-enabled, none strictly between the disable day and the
+    re-enable day (``user.employment_periods``, which the caller loads). Invited people have
     none. Lock materialisation and every live report use it, so a day reads the same
     immediately before and after it is locked. ``timezone`` is the person's office timezone."""
     if user.status == "invited" or day < local_date(user.created_at, timezone):
         return False
-    if user.status == "disabled":
-        return user.disabled_at is not None and day <= local_date(user.disabled_at, timezone)
-    # shortcut: only the latest disabled gap is remembered, add an employment-periods table when someone is disabled twice inside one unlocked period  # noqa: E501
-    if user.disabled_at is not None and user.reenabled_at is not None:
-        gap_after, gap_before = (
-            local_date(user.disabled_at, timezone),
-            local_date(user.reenabled_at, timezone),
-        )
-        return not gap_after < day < gap_before
+    if user.status == "disabled" and (
+        user.disabled_at is None or day > local_date(user.disabled_at, timezone)
+    ):
+        return False
+    # Employment starts at creation (``created_at``), so only the gaps after each period count.
+    periods = user.employment_periods
+    for period, following in zip(periods, [*periods[1:], None], strict=True):
+        if (
+            period.ended_at is not None
+            and day > local_date(period.ended_at, timezone)
+            and (following is None or day < local_date(following.started_at, timezone))
+        ):
+            return False
     return True
 
 
@@ -500,7 +505,11 @@ async def materialise_days(
     lock held exclusively."""
     users = list(
         (
-            await db.execute(select(User).where(User.org_id == org_id, User.status != "invited"))
+            await db.execute(
+                select(User)
+                .where(User.org_id == org_id, User.status != "invited")
+                .options(selectinload(User.employment_periods))
+            )
         ).scalars()
     )
     offices = {
