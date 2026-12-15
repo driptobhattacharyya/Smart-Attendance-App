@@ -8,6 +8,7 @@
 //   POST /requests {kind, ...}   -> request;  GET /requests/me -> request[]
 // Check-in, check-out and heartbeat send an Idempotency-Key (phones retry).
 import { apiFetch } from "./api";
+import { errorMessage, isApiError } from "./errors";
 import { BeaconReading } from "./beacons";
 import { TrustPayload } from "./trust";
 
@@ -99,6 +100,49 @@ export const sendHeartbeat = (body: HeartbeatBody, idempotencyKey: string) =>
 
 export const checkOut = (body: CheckOutBody, idempotencyKey: string) =>
   apiFetch<{ session?: SessionOut }>(ATTENDANCE_ENDPOINTS.CHECK_OUT, { json: body, idempotencyKey });
+
+/** Check-in refusal codes (POST /attendance/check-in, docs/api-v1.md) and what the person can do. */
+const CHECK_IN_MSG: Record<string, string> = {
+  mock_location:
+    "Your phone reported a mock (fake) location. Turn off any mock location app or developer option, then try again.",
+  location_stale:
+    "Your location fix was too old. Wait a moment for a fresh one (near a window or outdoors helps), then try again.",
+  location_inaccurate:
+    "Your location is not accurate enough. Turn on precise location and move near a window or outdoors, then try again.",
+  location_required: "Attendify needs your location to check you in at the office. Turn on location, then try again.",
+  rooted_device: "Your company does not allow check-in from a rooted or modified phone.",
+  integrity_required:
+    "Attendify could not prove that this is the genuine app on a trusted phone. Update Google Play services, then try again.",
+  integrity_failed:
+    "The device integrity check failed. Make sure Attendify is installed from Google Play, then try again.",
+  integrity_unavailable: "The device check is unavailable right now. Try again in a few minutes.",
+  face_required: "Your face check has expired. Scan your face again to check in.",
+  no_office: "You are not assigned to an active office. Ask your admin.",
+  module_disabled: "Working from home is not enabled for your company.",
+  wfh_not_allowed: "Working from home is not approved for you today. Send a work-from-home request first.",
+  already_checked_in: "You are already checked in.",
+};
+
+/** Codes where trying again at once cannot help (the face screen is the retry for face_required). */
+const CHECK_IN_NO_RETRY = new Set([
+  "rooted_device",
+  "face_required",
+  "no_office",
+  "module_disabled",
+  "wfh_not_allowed",
+  "no_desk_device",
+  "already_checked_in",
+  "consent_required",
+]);
+
+/**
+ * What to tell the person when a check-in is refused. outside_geofence, no_desk_device and the
+ * desk codes keep the server's message, which already names the distance or the desk problem.
+ */
+export function describeCheckInFailure(error: unknown): { code: string; message: string; retry: boolean } {
+  const code = isApiError(error) ? error.code : "error";
+  return { code, message: CHECK_IN_MSG[code] ?? errorMessage(error), retry: !CHECK_IN_NO_RETRY.has(code) };
+}
 
 /** Server nonce used as the Play Integrity request hash. Null when the server has none. */
 export async function fetchIntegrityNonce(): Promise<string | null> {

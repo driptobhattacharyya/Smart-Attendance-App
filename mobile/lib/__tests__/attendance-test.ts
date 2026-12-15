@@ -1,6 +1,13 @@
 jest.mock("../api", () => ({ apiFetch: jest.fn() }));
 
-import { AttendanceReport, attendanceRecords, isTrackedSession, SessionOut } from "../attendanceApi";
+import {
+  AttendanceReport,
+  attendanceRecords,
+  describeCheckInFailure,
+  isTrackedSession,
+  SessionOut,
+} from "../attendanceApi";
+import { ApiError, networkError } from "../errors";
 
 // A session exactly as GET /attendance/status returns it (backend SessionOut).
 const serverSession = {
@@ -87,5 +94,57 @@ describe("attendanceRecords", () => {
         exit_times: ["2026-12-15T10:35:00Z", null],
       },
     ]);
+  });
+});
+
+describe("describeCheckInFailure", () => {
+  // Every refusal POST /attendance/check-in can return (service._check_in, trust.check_device).
+  const retryable = [
+    "mock_location",
+    "location_stale",
+    "location_inaccurate",
+    "location_required",
+    "integrity_required",
+    "integrity_failed",
+    "integrity_unavailable",
+    "outside_geofence",
+    "desk_not_near",
+    "desk_locked",
+    "desk_idle",
+    "desk_offline",
+  ];
+  const final = [
+    "rooted_device",
+    "face_required",
+    "no_office",
+    "module_disabled",
+    "wfh_not_allowed",
+    "no_desk_device",
+    "already_checked_in",
+  ];
+
+  it.each(retryable)("offers a retry for %s", (code) => {
+    const failure = describeCheckInFailure(new ApiError("server text", 403, code));
+    expect(failure).toMatchObject({ code, retry: true });
+    expect(failure.message.length).toBeGreaterThan(10);
+  });
+
+  it.each(final)("does not offer a retry for %s", (code) => {
+    expect(describeCheckInFailure(new ApiError("server text", 403, code))).toMatchObject({ code, retry: false });
+  });
+
+  it("explains the location codes instead of echoing the server", () => {
+    for (const code of ["mock_location", "location_stale", "location_inaccurate"]) {
+      expect(describeCheckInFailure(new ApiError("server text", 403, code)).message).not.toBe("server text");
+    }
+  });
+
+  it("keeps the server's message where it carries the detail", () => {
+    const err = new ApiError("You are 340 m from HQ; check-in is allowed within 150 m", 403, "outside_geofence");
+    expect(describeCheckInFailure(err).message).toBe(err.message);
+  });
+
+  it("lets the person retry after a network error", () => {
+    expect(describeCheckInFailure(networkError())).toMatchObject({ retry: true, message: expect.stringMatching(/Cannot reach/) });
   });
 });

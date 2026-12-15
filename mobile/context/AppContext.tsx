@@ -25,6 +25,7 @@ import {
   buildCheckOutBody,
   checkIn as postCheckIn,
   checkOut as postCheckOut,
+  describeCheckInFailure,
   fetchStatus,
   isTrackedSession,
   PresenceState,
@@ -169,9 +170,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [openSession, setOpenSession] = useState<Session | null>(null);
   const [todayMinutes, setTodayMinutes] = useState(0);
   const [presence, setPresence] = useState<PresenceState | null>(null);
-  // A new object per message, so the same text twice raises the alert again.
-  const [notice, setNotice] = useState<{ text: string } | null>(null);
-  const setAttendanceMessage = useCallback((text: string | null) => setNotice(text === null ? null : { text }), []);
+  // A new object per message, so the same text twice raises the alert again. `retry` adds a Try again button.
+  const [notice, setNotice] = useState<{ text: string; retry?: () => void } | null>(null);
+  const setAttendanceMessage = useCallback(
+    (text: string | null, retry?: () => void) => setNotice(text === null ? null : { text, retry }),
+    []
+  );
   const attendanceMessage = notice?.text ?? null;
   const [heartbeatSeconds, setHeartbeatSeconds] = useState(DEFAULT_HEARTBEAT_SECONDS);
 
@@ -461,11 +465,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     async (mode: "onsite" | "remote") => {
       if (busy.current) return;
       busy.current = true;
+      const retry = () => checkIn(mode);
       try {
         const position = await currentPosition();
         // A remote check-in needs no location; one is sent when there is a fix, so the server can spot a mock.
         if (!position && mode === "onsite") {
-          setAttendanceMessage("Could not get your location. Turn on location services and try again.");
+          setAttendanceMessage("Could not get your location. Turn on location services and try again.", retry);
           return;
         }
         const trust = await collectTrust(position, true);
@@ -474,7 +479,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setAttendanceMessage("Checked in");
       } catch (error: any) {
         // A consent error reopens the consent screen (see the listener above); no alert needed.
-        if (!isConsentRequiredError(error)) setAttendanceMessage(error.message);
+        if (!isConsentRequiredError(error)) {
+          const failure = describeCheckInFailure(error);
+          setAttendanceMessage(failure.message, failure.retry ? retry : undefined);
+        }
         if (FACE_AGAIN_CODES.includes(error?.code)) setIsFaceScanned(false);
       } finally {
         busy.current = false;
@@ -614,7 +622,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   useEffect(() => {
     if (notice && !["Checked in", "Checked out"].includes(notice.text)) {
-      Alert.alert("Attendance", notice.text);
+      const { retry } = notice;
+      Alert.alert(
+        "Attendance",
+        notice.text,
+        retry ? [{ text: "Cancel", style: "cancel" }, { text: "Try again", onPress: retry }] : undefined
+      );
     }
   }, [notice]);
 
