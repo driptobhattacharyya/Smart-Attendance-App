@@ -31,6 +31,7 @@ from ..rbac.permissions import (
 from ..rbac.scope import is_in_team, team_user_ids
 from ..tenancy.models import Organization, Role
 from ..tenancy.service import assert_seat_available
+from .mail_system import throttle_invite_mail
 from .models import Department, User
 from .schemas import MeOut, OfficeBrief, OrgBrief, UserCreate, UserUpdate
 
@@ -217,8 +218,14 @@ async def _role_has(ctx: Ctx, role_key: str, permission: str) -> bool:
     return permission in (found or [])
 
 
+async def _throttle_mail(ctx: Ctx, user: User) -> None:
+    if ctx.database is not None:  # None only for scripts (seed, CLI), which are not callers
+        await throttle_invite_mail(ctx.database, ctx.org_id, user.id)
+
+
 async def issue_invite(ctx: Ctx, user: User) -> None:
     """Invalidate older invites, mint a new single-use token and queue the e-mail."""
+    await _throttle_mail(ctx, user)
     await ctx.db.execute(
         update(AuthToken)
         .where(
@@ -340,6 +347,7 @@ async def update_user(ctx: Ctx, user_id: uuid.UUID, data: UserUpdate) -> User:
             .where(AuthToken.user_id == user.id, AuthToken.used_at.is_(None))
             .values(used_at=func.now())
         )
+        await _throttle_mail(ctx, user)  # the old address was chosen by the caller too
         queue_email_changed_notice(ctx.outbox, to=before["email"], name=user.name)
     await ctx.audit("people.update", "user", user.id, before, snapshot(user))
     if snapshot(user) != before:

@@ -240,3 +240,37 @@ async def test_invited_users_can_be_enabled_back_to_invited(org, client, mailbox
     assert back.json()["status"] == "invited"
     assert len(mailbox.to("ivy@example.com")) == 2
     assert PASSWORD  # the invite can be accepted afterwards (covered in test_auth)
+
+
+async def test_invite_resend_is_limited_per_person(org, client, mailbox):
+    r = await client.post(
+        f"{API}/people", json={"name": "Vic", "email": "vic@example.com"}, headers=org.owner_headers
+    )
+    uid = r.json()["id"]
+    for _ in range(4):  # the create was the first of five
+        ok = await client.post(f"{API}/people/{uid}/invite", headers=org.owner_headers)
+        assert ok.status_code == 200
+    blocked = await client.post(f"{API}/people/{uid}/invite", headers=org.owner_headers)
+    assert blocked.status_code == 429 and blocked.headers["Retry-After"] == "3600"
+    assert len(mailbox.to("vic@example.com")) == 5
+    other = await client.post(
+        f"{API}/people", json={"name": "Wes", "email": "wes@example.com"}, headers=org.owner_headers
+    )
+    assert other.status_code == 201  # another person is not affected
+
+
+async def test_invite_mail_is_limited_per_organization(org, client, mailbox, monkeypatch):
+    from app.people import mail_system
+
+    monkeypatch.setattr(mail_system, "ORG_LIMIT", 3)
+    for i in range(3):
+        r = await client.post(
+            f"{API}/people",
+            json={"name": f"P{i}", "email": f"p{i}@example.com"},
+            headers=org.owner_headers,
+        )
+        assert r.status_code == 201
+    r = await client.post(
+        f"{API}/people", json={"name": "P9", "email": "p9@example.com"}, headers=org.owner_headers
+    )
+    assert r.status_code == 429 and mailbox.to("p9@example.com") == []

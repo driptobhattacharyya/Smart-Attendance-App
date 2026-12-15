@@ -38,6 +38,7 @@ SYSTEM_SESSION_ALLOWED = (
     "places/desk_system.py",
     "integrations/keys_system.py",  # API key -> organization, before the tenant is known
     "integrations/webhooks_system.py",  # rate limit ledger for webhook test pings
+    "people/mail_system.py",  # rate limit ledger for invite mail
     "jobs/",  # step 2: internal scheduled jobs
 )
 

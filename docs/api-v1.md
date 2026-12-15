@@ -80,7 +80,7 @@ checks the user out (`check_out`, source `system`).
 | PATCH | `/people/{id}` | `people.manage` | any of `name, email, employee_code, phone, role_key, manager_id, department_id, office_id` (null clears the last three) | `user`. Reporting loops are rejected; only owners may touch/grant `owner`; the last owner cannot be demoted |
 | POST | `/people/{id}/disable` | `people.manage` | | `user`; revokes all sessions and outstanding links, deletes the face enrolment and checks out an open session |
 | POST | `/people/{id}/enable` | `people.manage` | | `user` (seat limit applies) |
-| POST | `/people/{id}/invite` | `people.manage` | | `{message}`; invalidates earlier invite links |
+| POST | `/people/{id}/invite` | `people.manage` | | `{message}`; invalidates earlier invite links. Invite mail (create, enable, bulk with `send_invites`, this route) and the notice to the old address after an e-mail change share one limit: 5 mails per person per hour and 500 per organization per hour, then `429 rate_limited` with `Retry-After: 3600` (in bulk, that row is an error) |
 | GET | `/people/{id}/sessions` | `people.manage` | | sessions |
 | POST | `/people/{id}/revoke-sessions` | `people.manage` | | `{message}` |
 | GET | `/departments` | auth | | `[{id, name, created_at}]` |
