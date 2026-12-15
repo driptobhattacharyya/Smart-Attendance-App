@@ -306,8 +306,9 @@ Use the raw request body exactly as received; parsing and re-serializing the JSO
 `503 jobs_disabled` when unset). Exempt from `X-Origin-Auth`.
 `close-stale-sessions` -> `{closed, failed}`; `retention` -> `{samples_deleted, events_stripped,
 challenges_deleted, keys_deleted, webhook_deliveries_deleted}`; `recompute` takes `{start, end,
-org_id?, user_id?}` (max 93 days) -> `{orgs, users, days}`; `deliver-webhooks` (every minute) ->
-`{delivered, retrying, failed}`.
+org_id?, user_id?}` (max 93 days; `start` and `end` go together or not at all) -> `{orgs, users,
+days}`; with no body or an empty body it recomputes the current UTC day and the two days before
+it; `deliver-webhooks` (every minute) -> `{delivered, retrying, failed}`.
 
 Further audit actions: `attendance.rejected`, `attendance.interval_added`, `attendance.event_voided`,
 `face.enroll|delete|verify_failed`, `request.create|approve|reject|cancel`, `policy.create`,

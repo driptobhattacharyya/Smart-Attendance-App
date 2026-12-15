@@ -139,7 +139,14 @@ async def test_recompute_job_rebuilds_days_from_events(world, client, owner_conn
     assert absent > 0  # past days materialised for everybody
     sched = await client.post(f"{API}/internal/jobs/recompute", json={}, headers=JOB)
     assert sched.status_code == 200 and sched.json()["days"] == 3  # the scheduled `{}` body
-    assert (await client.post(f"{API}/internal/jobs/recompute", headers=JOB)).status_code == 200
+    empty = await client.post(f"{API}/internal/jobs/recompute", headers=JOB)
+    assert empty.status_code == 200 and empty.json()["days"] == 3
+    yesterday = await owner_conn.fetchrow(
+        "SELECT status FROM attendance_days WHERE user_id = $1::uuid AND day = $2",
+        world.users["emp1"]["id"],
+        today - timedelta(days=1),
+    )
+    assert yesterday is not None
     bad = await client.post(
         f"{API}/internal/jobs/recompute",
         json={"start": "2026-01-01", "end": "2026-12-31"},
@@ -152,6 +159,9 @@ async def test_recompute_job_rebuilds_days_from_events(world, client, owner_conn
         headers=JOB,
     )
     assert scoped.json()["orgs"] == 0
+    for body in ({"start": str(today)}, {"end": str(today)}):
+        half = await client.post(f"{API}/internal/jobs/recompute", json=body, headers=JOB)
+        assert half.status_code == 422, body
 
 
 # ------------------------------------------------------------------- append-only trigger
