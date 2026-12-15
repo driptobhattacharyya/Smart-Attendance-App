@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from ...core.config import Settings
 from ...core.db import Database, get_database, get_settings_dep
@@ -50,6 +50,12 @@ class RecomputeIn(BaseModel):
     end: date | None = None
     org_id: uuid.UUID | None = None
     user_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def start_and_end_together(self):
+        if (self.start is None) != (self.end is None):
+            raise ValueError("start and end must be given together or not at all")
+        return self
 
 
 @router.post("/close-stale-sessions")

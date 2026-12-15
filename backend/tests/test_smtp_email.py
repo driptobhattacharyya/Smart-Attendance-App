@@ -114,6 +114,8 @@ def test_production_refuses_console_backend():
     with pytest.raises(RuntimeError, match="SMTP_HOST"):
         Settings(**prod, email_backend="smtp").assert_production_ready()
     Settings(**prod, email_backend="smtp", smtp_host="smtp.b.test").assert_production_ready()
+    with pytest.raises(RuntimeError, match="SMTP_HOST"):
+        Settings(**prod, email_backend="smtp", smtp_host="   ").assert_production_ready()
 
 
 BAD, OTHER = "nobody" + "@bad.test", "c" + "@d.test"
