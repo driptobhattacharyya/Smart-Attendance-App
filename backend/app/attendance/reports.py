@@ -266,6 +266,12 @@ async def presence_board(
 # --------------------------------------------------------------------------- dashboard
 
 
+def _add_trend(cell: dict[str, int], worked: int, away: int, status: str) -> None:
+    cell["worked_minutes"] += int(worked)
+    cell["away_minutes"] += int(away)
+    cell["people"] += status in ("present", "half_day")
+
+
 async def dashboard(ctx: Ctx, day: date | None) -> dict[str, Any]:
     now = utcnow()
     scope = scope_filter(ctx)
@@ -307,19 +313,42 @@ async def dashboard(ctx: Ctx, day: date | None) -> dict[str, Any]:
         first + timedelta(days=i): {"worked_minutes": 0, "away_minutes": 0, "people": 0}
         for i in range(14)
     }
-    if ids:
-        rows = await ctx.db.execute(
+    # The trend counts everyone with a day row on each day -- including people disabled since --
+    # by the timesheet's rule: a stored row, else a live record where ``has_day_row`` allows one.
+    people = list(
+        (
+            await ctx.db.execute(scoped_users(ctx, active_only=False).where(in_range(first, day)))
+        ).scalars()
+    )
+    if people:
+        pids = [u.id for u in people]
+        stored_days = set()
+        for uid, d, worked, away, st in await ctx.db.execute(
             select(
+                AttendanceDay.user_id,
                 AttendanceDay.day,
-                func.coalesce(func.sum(AttendanceDay.worked_minutes), 0),
-                func.coalesce(func.sum(AttendanceDay.away_minutes), 0),
-                func.count().filter(AttendanceDay.status.in_(("present", "half_day"))),
-            )
-            .where(AttendanceDay.user_id.in_(ids), AttendanceDay.day.between(first, day))
-            .group_by(AttendanceDay.day)
-        )
-        for d, worked, away, people in rows:
-            trend[d] = {"worked_minutes": int(worked), "away_minutes": int(away), "people": people}
+                AttendanceDay.worked_minutes,
+                AttendanceDay.away_minutes,
+                AttendanceDay.status,
+            ).where(AttendanceDay.user_id.in_(pids), AttendanceDay.day.between(first, day))
+        ):
+            stored_days.add((uid, d))
+            _add_trend(trend[d], worked, away, st)
+        lock = await locked_through(ctx.db, ctx.org_id)
+        missing = []
+        for u in people:
+            office = offices.get(u.office_id) if u.office_id else None
+            tz = _tz(office)
+            for d in trend:
+                if (
+                    (u.id, d) not in stored_days
+                    and d < local_date(now, tz)
+                    and (lock is None or d > lock)
+                    and has_day_row(u, d, tz)
+                ):
+                    missing.append((u, office, d))
+        for (_, d), r in (await compute_many(ctx.db, missing, now)).items():
+            _add_trend(trend[d], r.worked_minutes, r.away_minutes, r.status)
     if day == today and live_by_user:  # stored rows lag behind open sessions: use the live view
         trend[day] = {
             "worked_minutes": sum(r["today_minutes"] for r in live_by_user.values()),
