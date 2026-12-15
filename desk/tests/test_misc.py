@@ -46,3 +46,44 @@ def test_token_and_secret_redacted_in_logs(tmp_path):
     text = (tmp_path / "attendify-desk.log").read_text()
     assert "adt_***" in text and not re.search(r"adt_AbC", text)
     assert secret not in text and "***" in text
+
+
+def test_wtsinfoex_head_layout_matches_the_header():
+    # Rebuild WTSINFOEXW the way wtsapi32.h declares it: Data is a union whose members
+    # contain LARGE_INTEGERs, which forces 8-byte alignment and padding after Level.
+    import ctypes
+
+    from attendify_desk.activity import WTSINFOEX_HEAD
+
+    class Level1(ctypes.Structure):
+        _fields_ = [
+            ("SessionId", ctypes.c_uint32),
+            ("SessionState", ctypes.c_int32),
+            ("SessionFlags", ctypes.c_int32),
+            ("WinStationName", ctypes.c_wchar * 33),
+            ("UserName", ctypes.c_wchar * 21),
+            ("DomainName", ctypes.c_wchar * 18),
+            ("LogonTime", ctypes.c_int64),
+        ]
+
+    class Level(ctypes.Union):
+        _fields_ = [("WTSInfoExLevel1", Level1)]
+
+    class Info(ctypes.Structure):
+        _fields_ = [("Level", ctypes.c_uint32), ("Data", Level)]
+
+    data = Info.Data.offset
+    assert data == 8
+    for name in ("SessionId", "SessionState", "SessionFlags"):
+        assert getattr(WTSINFOEX_HEAD, name).offset == data + getattr(Level1, name).offset
+    names = ("SessionId", "SessionState", "SessionFlags")
+    assert [getattr(WTSINFOEX_HEAD, n).offset for n in names] == [8, 12, 16]
+
+
+def test_wts_lock_flag_values():
+    # Windows 8+ (the app targets 10/11): LOCK = 0, UNLOCK = 1. Windows 7 / Server 2008 R2
+    # report them reversed; not supported, so the code does not special-case them.
+    from attendify_desk.activity import WindowsActivity
+
+    w = WindowsActivity
+    assert (w.WTS_SESSIONSTATE_LOCK, w.WTS_SESSIONSTATE_UNLOCK) == (0, 1)
