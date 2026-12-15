@@ -73,6 +73,14 @@ interface AppContextType {
   presence: PresenceState | null;
   attendanceMessage: string | null;
   refreshStatus: () => Promise<void>;
+  /** End the open session (office or remote) now. */
+  checkOut: () => Promise<void>;
+  /**
+   * True after the person checked out themselves: the app does not check them in again on its
+   * own until they leave the office area, pass a new face check or call resumeCheckIn.
+   */
+  checkInHeld: boolean;
+  resumeCheckIn: () => void;
   /** Desk devices the phone scans for (GET /places/desk-devices/mine); empty when proximity is off. */
   beacons: Beacon[];
   /** Beacon advertisements heard in the last ~30 s. */
@@ -134,6 +142,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [consentRequired, setConsentRequiredState] = useState(false);
   const [faceEnrolled, setFaceEnrolledState] = useState(false);
   const [remoteRequested, setRemoteRequested] = useState(false);
+  const [checkInHeld, setCheckInHeld] = useState(false);
 
   const modules: Modules = profile?.modules ?? {};
   const faceRequired = isModuleOn(modules, "face");
@@ -230,6 +239,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setFaceEnrolledState(false);
     setIsFaceScanned(false);
     setRemoteRequested(false);
+    setCheckInHeld(false);
     setIsInsideGeofence(false);
     setOpenSession(null);
     setTodayMinutes(0);
@@ -470,7 +480,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [currentPosition, currentReadings, refreshStatus]
   );
 
-  const checkOut = useCallback(async () => {
+  /** `byUser`: the person pressed Check out (not the geofence exit). */
+  const checkOut = useCallback(async (byUser = false) => {
     if (busy.current) return;
     busy.current = true;
     try {
@@ -478,6 +489,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const trust = position ? await collectTrust(position) : null;
       await postCheckOut(buildCheckOutBody(trust), newIdempotencyKey());
       setAttendanceMessage("Checked out");
+      // A remote day is over once its session is closed.
+      setRemoteRequested(false);
+      // Otherwise the effect below would check the person straight back in.
+      if (byUser) setCheckInHeld(true);
     } catch (error: any) {
       setAttendanceMessage(error.message);
     } finally {
@@ -493,7 +508,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!isLoggedIn || consentRequired || !profile) return;
     if (!openSession && isFaceScanned) {
       if (remoteRequested) checkIn("remote");
-      else if (effectivelyInside) checkIn("onsite");
+      else if (effectivelyInside && !checkInHeld) checkIn("onsite");
     }
     if (geofenceEnabled && !isInsideGeofence && isTrackedSession(openSession) && !isRemoteSession) {
       checkOut();
@@ -505,6 +520,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     geofenceEnabled,
     isInsideGeofence,
     effectivelyInside,
+    checkInHeld,
     isFaceScanned,
     remoteRequested,
     openSession,
@@ -513,10 +529,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     checkOut,
   ]);
 
-  // A remote day is over once the session is closed.
+  // A new face check is a request to check in.
   useEffect(() => {
-    if (remoteRequested && !openSession && attendanceMessage === "Checked out") setRemoteRequested(false);
-  }, [remoteRequested, openSession, attendanceMessage]);
+    if (faceScanned) setCheckInHeld(false);
+  }, [faceScanned]);
 
   // ---- foreground heartbeats --------------------------------------------
 
@@ -583,6 +599,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     lastPosition.current = position;
     setIsInsideGeofence(false);
     setIsFaceScanned(false);
+    setCheckInHeld(false);
   }, []);
 
   useEffect(() => {
@@ -607,6 +624,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         presence,
         attendanceMessage,
         refreshStatus,
+        checkOut: () => checkOut(true),
+        checkInHeld,
+        resumeCheckIn: () => setCheckInHeld(false),
         beacons,
         sightings,
         bleStatus,
