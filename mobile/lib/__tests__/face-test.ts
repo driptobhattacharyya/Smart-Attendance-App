@@ -101,6 +101,10 @@ describe("rejection messages", () => {
 
   it("does not offer a retry when it cannot help", () => {
     expect(describeFaceFailure(new ApiError("x", 409, "not_enrolled")).retry).toBe(false);
+    expect(describeFaceFailure(new ApiError("Enrol your face first", 409, "face_not_enrolled"))).toMatchObject({
+      code: "not_enrolled",
+      retry: false,
+    });
     expect(describeFaceFailure(new ApiError("x", 403, "module_disabled")).retry).toBe(false);
   });
 

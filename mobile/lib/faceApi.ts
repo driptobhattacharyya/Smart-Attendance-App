@@ -129,6 +129,8 @@ export function describeFaceFailure(input: unknown): FaceFailure {
     if (input.status === 0) {
       return { code: "network_error", message: input.message, retry: true };
     }
+    // 409 face_not_enrolled (no enrolment row) means the same as the provider reason not_enrolled.
+    if (code === "face_not_enrolled") code = "not_enrolled";
   } else if (input && typeof input === "object") {
     code = String((input as any).reason ?? (input as any).code ?? "unknown");
   }
