@@ -170,3 +170,13 @@ def test_pair_error_messages_are_specific(tmp_path, status, text):
         transport=httpx.MockTransport(lambda r: httpx.Response(status, json={}))))
     with pytest.raises(ApiError, match=text):
         pair_device(make_store(tmp_path), api, "ABCD-2345")
+
+
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+def test_extreme_server_time_does_not_raise(tmp_path, value):
+    from attendify_desk.api import _parse_server_time
+
+    assert isinstance(_parse_server_time(value), float)
+    api = DeskApi("https://x.test", httpx.Client(transport=httpx.MockTransport(
+        lambda r: pair_reply(server_time=value))))
+    pair_device(make_store(tmp_path), api, "ABCD-2345", lambda t: None)
