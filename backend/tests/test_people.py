@@ -240,3 +240,21 @@ async def test_invited_users_can_be_enabled_back_to_invited(org, client, mailbox
     assert back.json()["status"] == "invited"
     assert len(mailbox.to("ivy@example.com")) == 2
     assert PASSWORD  # the invite can be accepted afterwards (covered in test_auth)
+
+
+async def test_nul_byte_in_person_fields_is_a_422(team_org, client):
+    h = team_org.owner_headers
+    r = await client.post(
+        f"{API}/people", json={"name": "Bad\x00Name", "email": "nul@example.com"}, headers=h
+    )
+    assert r.status_code == 422, r.text
+    uid = team_org.users["emp1"]["id"]
+    r = await client.patch(f"{API}/people/{uid}", json={"name": "Bad\x00"}, headers=h)
+    assert r.status_code == 422, r.text
+    r = await client.patch(f"{API}/people/{uid}", json={"phone": "123\x00"}, headers=h)
+    assert r.status_code == 422, r.text
+    r = await client.post(f"{API}/departments", json={"name": "Sa\x00les"}, headers=h)
+    assert r.status_code == 422, r.text
+    office = {"name": "Of\x00fice", "latitude": 1.0, "longitude": 1.0}
+    r = await client.post(f"{API}/places/offices", json=office, headers=h)
+    assert r.status_code == 422, r.text
