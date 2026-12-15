@@ -135,7 +135,8 @@ const FACE_AGAIN_CODES = ["face_required", "face_verification_required", "face_e
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const router = useRouter();
-  const [isInsideGeofence, setIsInsideGeofence] = useState(false);
+  // null until the location watcher has reported a first position.
+  const [isInsideGeofence, setIsInsideGeofence] = useState<boolean | null>(null);
   const [faceScanned, setIsFaceScanned] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -247,7 +248,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setIsFaceScanned(false);
     setRemoteRequested(false);
     setCheckInHeld(false);
-    setIsInsideGeofence(false);
+    setIsInsideGeofence(null);
     setOpenSession(null);
     setTodayMinutes(0);
     setPresence(null);
@@ -515,14 +516,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // The server decides; the app only asks at the right moments.
   const isRemoteSession = openSession?.mode === "remote";
-  const effectivelyInside = !geofenceEnabled || isInsideGeofence;
+  const effectivelyInside = !geofenceEnabled || isInsideGeofence === true;
   useEffect(() => {
     if (!isLoggedIn || consentRequired || !profile) return;
     if (!openSession && isFaceScanned) {
       if (remoteRequested) checkIn("remote");
       else if (effectivelyInside && !checkInHeld) checkIn("onsite");
     }
-    if (geofenceEnabled && !isInsideGeofence && isTrackedSession(openSession) && !isRemoteSession) {
+    // Only a reported exit counts: before the first position (app start, no permission) nothing is known.
+    if (geofenceEnabled && isInsideGeofence === false && isTrackedSession(openSession) && !isRemoteSession) {
       checkOut();
     }
   }, [
