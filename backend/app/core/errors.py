@@ -87,8 +87,15 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):
+        # A client's JSON key can hold a lone surrogate, which cannot be encoded as UTF-8.
         issues = [
-            {"loc": [str(p) for p in e.get("loc", ())], "msg": e.get("msg", ""), "type": e["type"]}
+            {
+                "loc": [
+                    str(p).encode("utf-8", "backslashreplace").decode() for p in e.get("loc", ())
+                ],
+                "msg": e.get("msg", ""),
+                "type": e["type"],
+            }
             for e in exc.errors()
         ]
         return JSONResponse(

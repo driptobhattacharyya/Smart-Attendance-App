@@ -101,6 +101,15 @@ def test_every_route_has_the_check():
             assert refuse_nul in calls, f"{route.methods} {route.path} lacks refuse_nul"
 
 
+async def test_nul_key_with_a_lone_surrogate_is_a_422(org, client):
+    r = await client.patch(
+        f"{API}/org",
+        content=b'{"settings": {"\\ud800\\u0000": 1}}',
+        headers={**org.owner_headers, "content-type": "application/json"},
+    )
+    assert_refused(r, "body", "settings", "\\ud800\x00")
+
+
 @pytest.mark.parametrize("ctype", ["Application/JSON", "application/merge-patch+json"])
 async def test_json_like_content_types_are_checked(org, client, ctype):
     r = await client.post(
