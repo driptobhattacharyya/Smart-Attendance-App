@@ -10,24 +10,13 @@ from pydantic import (
     EmailStr,
     Field,
     StringConstraints,
+    TypeAdapter,
     field_validator,
     model_validator,
 )
 
 # Trimmed, never empty (a blank value is a validation error; null clears it on update).
 ExternalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-
-
-def _no_nul(value: Any) -> Any:
-    if isinstance(value, str) and "\x00" in value:
-        raise ValueError("must not contain NUL bytes")
-    return value
-
-
-class NoNulInput(BaseModel):
-    """Base for input schemas: Postgres text cannot hold NUL, so it is refused as a 422 here."""
-
-    _no_nul_strings = field_validator("*")(_no_nul)
 
 
 class UserOut(BaseModel):
@@ -78,7 +67,7 @@ class MeOut(UserOut):
     consent_version: int
 
 
-class UserCreate(NoNulInput):
+class UserCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     employee_code: str | None = Field(default=None, min_length=1, max_length=40)
@@ -90,7 +79,7 @@ class UserCreate(NoNulInput):
     office_id: uuid.UUID | None = None
 
 
-class UserUpdate(NoNulInput):
+class UserUpdate(BaseModel):
     """Only fields present in the request change (null clears manager/department/office)."""
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -104,12 +93,12 @@ class UserUpdate(NoNulInput):
     office_id: uuid.UUID | None = None
 
 
-class MeUpdate(NoNulInput):
+class MeUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     phone: str | None = Field(default=None, max_length=40)
 
 
-class DepartmentIn(NoNulInput):
+class DepartmentIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
@@ -124,17 +113,18 @@ class DepartmentOut(BaseModel):
 UserStatus = Literal["active", "invited", "disabled"]
 
 
+_EMAIL = TypeAdapter(EmailStr)
 BulkText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 BulkCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
 
-class BulkPerson(NoNulInput):
+class BulkPerson(BaseModel):
     """One HRMS row. An omitted optional field leaves the stored value alone; null clears
     phone, department, office and manager."""
 
     external_id: ExternalId
     name: BulkText
-    email: EmailStr
+    email: str = Field(max_length=320)
     employee_code: BulkCode | None = None
     phone: str | None = Field(default=None, max_length=40)
     department: BulkText | None = None
@@ -142,6 +132,13 @@ class BulkPerson(NoNulInput):
     manager_external_id: ExternalId | None = None
     role_key: str | None = Field(default=None, max_length=40)
     active: bool | None = None
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        # A NUL is left for the row check in bulk._apply (a row error, not a failed request);
+        # every other bad address is still a request-level 422.
+        return v if "\x00" in v else _EMAIL.validate_python(v)
 
 
 class BulkPeopleIn(BaseModel):

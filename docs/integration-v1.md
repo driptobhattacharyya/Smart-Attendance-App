@@ -152,6 +152,10 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   in input order: `{"external_id", "status": "created" | "updated" | "unchanged" | "error",
   "user_id", "error": {"code", "message"} | null}`. Calling it twice with the same body changes
   nothing the second time.
+- A row with a NUL byte (`\u0000`) in any text field is a row error, `invalid_row`; the other
+  rows are processed as usual, including a NUL in `email`. (A NUL anywhere else in the API is a
+  `422`, see api-v1.md.) Other invalid values (blank, too long, a malformed e-mail address) still
+  fail the whole request with `422`.
 
 ## 4. Payroll period lock
 

@@ -9,6 +9,7 @@ from ...attendance import export
 from ...auth.deps import Ctx, CurrentCtx
 from ...auth.schemas import MessageOut, SessionOut
 from ...auth.service import list_sessions
+from ...core.nul import PER_ITEM_ATTR
 from ...core.pagination import Page
 from ...people import bulk, service
 from ...people.schemas import (
@@ -88,6 +89,9 @@ async def create_person(data: UserCreate, ctx: KeyManager):
 @router.put("/people/bulk", response_model=BulkPeopleOut)
 async def bulk_sync_people(data: BulkPeopleIn, ctx: KeyManager):
     return BulkPeopleOut(results=await bulk.sync_people(ctx, data))
+
+
+setattr(bulk_sync_people, PER_ITEM_ATTR, True)  # a NUL is one row's error, see bulk._apply
 
 
 @router.get("/people/{user_id}", response_model=UserOut)
