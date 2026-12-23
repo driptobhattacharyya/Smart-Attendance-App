@@ -36,7 +36,7 @@ class SpoofDetector(Protocol):
 class FaceProvider(Protocol):
     name: str
 
-    def enroll(self, frames: list[Frame]) -> EnrolledFace: ...
+    def enroll(self, frames: list[Frame], challenge: Challenge) -> EnrolledFace: ...
 
     def verify(
         self, enrolled: EnrolledFace, frames: list[Frame], challenge: Challenge
@@ -134,44 +134,28 @@ class OpenCVProvider:
 
     # ---- enrol
 
-    def enroll(self, frames: list[Frame]) -> EnrolledFace:
+    def enroll(
+        self, frames: list[Frame], challenge: Challenge, *, now: float | None = None
+    ) -> EnrolledFace:
+        """Same frames, challenge and liveness checks as ``verify``, without the match. Raises
+        FaceError with ``reason`` and ``checks`` (numbers and codes only) when they fail."""
         cfg = self.cfg
-        try:
-            if not cfg.enroll_min_frames <= len(frames) <= cfg.enroll_max_frames:
-                raise FaceError(
-                    f"Send between {cfg.enroll_min_frames} and {cfg.enroll_max_frames} photos."
-                )
-            try:
-                analysed = self._analyse_all(frames)
-            except _Reject as r:
-                raise FaceError(_ENROLL_MESSAGES.get(r.reason, r.reason)) from r
-            try:
-                embs = [self._engine.embed(a.img, a.face) for a in analysed]
-                if len(embs) > 1 and lv.pairwise_min_similarity(embs) < cfg.same_person_threshold:
-                    raise FaceError(
-                        "The photos do not appear to show the same person. Please retake them."
-                    )
-                if self._spoof is not None:
-                    res = lv.evaluate_passive(
-                        [self._spoof.score(a.img, a.face) for a in analysed], cfg
-                    )
-                    if not res.passed:
-                        raise FaceError(
-                            "The photo looks like a picture of a screen or print. "
-                            "Please take a live photo."
-                        )
-            finally:
-                for a in analysed:
-                    a.img.fill(0)
-            mean = l2_normalise(np.mean([l2_normalise(e) for e in embs], axis=0))
-            return EnrolledFace(
-                provider=self.name,
-                embedding=[float(x) for x in mean],
-                model=self._engine.model_id,
-                frames_used=len(embs),
+        result, embs = self._evaluate(
+            frames, challenge, None, now, cfg.enroll_min_frames, cfg.enroll_max_frames
+        )
+        if not result.verified:
+            raise FaceError(
+                _ENROLL_MESSAGES.get(result.reason, "The photos could not be used. Try again."),
+                reason=result.reason,
+                checks=result.checks,
             )
-        finally:
-            _wipe(frames)
+        mean = l2_normalise(np.mean([l2_normalise(e) for e in embs], axis=0))
+        return EnrolledFace(
+            provider=self.name,
+            embedding=[float(x) for x in mean],
+            model=self._engine.model_id,
+            frames_used=len(embs),
+        )
 
     # ---- verify
 
@@ -183,28 +167,41 @@ class OpenCVProvider:
         *,
         now: float | None = None,
     ) -> VerifyResult:
+        if enrolled.embedding is None or enrolled.model != self._engine.model_id:
+            _wipe(frames)
+            checks = {"action": challenge.action, "enrolment": "missing_or_model_changed"}
+            return VerifyResult(False, 0.0, 0.0, checks, "not_enrolled")
+        ref = np.asarray(enrolled.embedding, dtype=np.float32)
+        cfg = self.cfg
+        return self._evaluate(frames, challenge, ref, now, cfg.min_frames, cfg.max_frames)[0]
+
+    def _evaluate(
+        self,
+        frames: list[Frame],
+        challenge: Challenge,
+        ref: np.ndarray | None,
+        now: float | None,
+        min_frames: int,
+        max_frames: int,
+    ) -> tuple[VerifyResult, list[np.ndarray]]:
+        """Every check of the protocol; the match to ``ref`` is skipped when it is None
+        (enrolment). Returns the result and the per-frame embeddings."""
         checks: dict[str, Any] = {"action": challenge.action}
         score = 0.0
         liveness = 0.0
         analysed: list[_Analysed] = []
+        embs: list[np.ndarray] = []
 
-        def fail(reason: str) -> VerifyResult:
-            return VerifyResult(False, score, liveness, checks, reason)
+        def fail(reason: str) -> tuple[VerifyResult, list[np.ndarray]]:
+            return VerifyResult(False, score, liveness, checks, reason), embs
 
         try:
             cfg = self.cfg
             if challenge.is_expired(now):
                 checks["challenge"] = "expired"
                 return fail("challenge_expired")
-            if enrolled.embedding is None or enrolled.model != self._engine.model_id:
-                checks["enrolment"] = "missing_or_model_changed"
-                return fail("not_enrolled")
-            if not cfg.min_frames <= len(frames) <= cfg.max_frames:
-                checks["frames"] = {
-                    "got": len(frames),
-                    "min": cfg.min_frames,
-                    "max": cfg.max_frames,
-                }
+            if not min_frames <= len(frames) <= max_frames:
+                checks["frames"] = {"got": len(frames), "min": min_frames, "max": max_frames}
                 return fail("bad_frame_count")
 
             # 1. decode + single face + quality on every frame
@@ -231,15 +228,15 @@ class OpenCVProvider:
                 return fail("identity_changed")
 
             # 4. matches the enrolled face
-            ref = np.asarray(enrolled.embedding, dtype=np.float32)
-            sims = [cosine(ref, e) for e in embs]
-            score = float(np.mean(sims))
-            checks["match"] = {
-                "scores": [round(s, 3) for s in sims],
-                "ok": score >= cfg.match_threshold,
-            }
-            if score < cfg.match_threshold:
-                return fail("face_mismatch")
+            if ref is not None:
+                sims = [cosine(ref, e) for e in embs]
+                score = float(np.mean(sims))
+                checks["match"] = {
+                    "scores": [round(s, 3) for s in sims],
+                    "ok": score >= cfg.match_threshold,
+                }
+                if score < cfg.match_threshold:
+                    return fail("face_mismatch")
 
             # 5. active challenge
             yaws = [lv.yaw_from_landmarks(a.face.landmarks, cfg) for a in analysed]
@@ -266,7 +263,7 @@ class OpenCVProvider:
             else:
                 checks["passive"] = "disabled"
 
-            return VerifyResult(True, score, liveness, checks, "ok")
+            return VerifyResult(True, score, liveness, checks, "ok"), embs
         finally:
             for a in analysed:
                 a.img.fill(0)
@@ -274,6 +271,13 @@ class OpenCVProvider:
 
 
 _ENROLL_MESSAGES = {
+    "challenge_expired": "That took too long. Please try again.",
+    "bad_frame_count": "The photos could not be read. Please try again.",
+    "static_frames": "We did not see you move. Follow the instruction on the screen.",
+    "identity_changed": "The photos do not appear to show the same person. Please retake them.",
+    "challenge_failed": "We did not see the head movement. Turn slowly and clearly.",
+    "spoof_detected": "The photo looks like a picture of a screen or print. "
+    "Please take a live photo.",
     "bad_image": "Could not read the image. Please send a JPEG or PNG photo.",
     "frame_too_large": "The photo is too large.",
     "no_face": "No face detected. Face the camera in good light and try again.",

@@ -15,7 +15,7 @@ class FaceConfig:
     # Frames of one session should look very alike; this is far stricter than match_threshold
     # so a face swapped in between frames is caught even if both would match the enrolment.
     same_person_threshold: float = 0.5
-    enroll_min_frames: int = 1
+    enroll_min_frames: int = 2  # enrolment runs the same challenge: frontal + a later frame
     enroll_max_frames: int = 3
     min_frames: int = 2  # verify: frontal frame + at least one later frame
     max_frames: int = 6
