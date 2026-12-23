@@ -372,6 +372,11 @@
       },
       "Body_enroll_api_v1_face_enroll_post": {
         "properties": {
+          "challenge_token": {
+            "maxLength": 2000,
+            "title": "Challenge Token",
+            "type": "string"
+          },
           "frames": {
             "items": {
               "contentMediaType": "application/octet-stream",
@@ -382,6 +387,7 @@
           }
         },
         "required": [
+          "challenge_token",
           "frames"
         ],
         "title": "Body_enroll_api_v1_face_enroll_post",
@@ -494,7 +500,7 @@
             "title": "Department"
           },
           "email": {
-            "format": "email",
+            "maxLength": 320,
             "title": "Email",
             "type": "string"
           },
@@ -2899,9 +2905,16 @@
       "RecomputeIn": {
         "properties": {
           "end": {
-            "format": "date",
-            "title": "End",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
           },
           "org_id": {
             "anyOf": [
@@ -2916,9 +2929,16 @@
             "title": "Org Id"
           },
           "start": {
-            "format": "date",
-            "title": "Start",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
           },
           "user_id": {
             "anyOf": [
@@ -2933,10 +2953,6 @@
             "title": "User Id"
           }
         },
-        "required": [
-          "start",
-          "end"
-        ],
         "title": "RecomputeIn",
         "type": "object"
       },
@@ -6682,11 +6698,11 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RecomputeIn"
+                "$ref": "#/components/schemas/RecomputeIn",
+                "default": {}
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {

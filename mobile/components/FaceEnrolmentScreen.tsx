@@ -6,7 +6,8 @@ import { AppContext } from "@/context/AppContext";
 
 /**
  * Shown after consent when the account has no enrolled face yet (every new employee starts
- * here). Takes three frames and uploads them to POST /face/enroll.
+ * here). Takes three frames while the user performs a liveness challenge and uploads them to
+ * POST /face/enroll.
  */
 export default function FaceEnrolmentScreen() {
   const { setFaceEnrolled, handleLogout } = useContext(AppContext);

@@ -11,12 +11,17 @@ only embeddings and scores are kept.
    **record `ch.id` as used (caller's job, tokens are stateless)**, then
    `provider.verify(enrolled, frames, ch)` (sync; wrap in `asyncio.to_thread`).
 
+Enrolment is the same flow: `POST /face/enroll` takes the challenge token and 2-3 frames, records
+`ch.id` as used, then `provider.enroll(frames, ch)` runs every check below except the match to an
+enrolment. A rejection raises `FaceError` with `reason`; the API answers `422 face_rejected` with
+`details.reason` and audits `face.enroll_failed`.
+
 ## Checks (in order, first failure wins; `VerifyResult.reason`)
 
 | Check | reason | Method |
 |---|---|---|
 | challenge age | `challenge_expired` | `issued_at + expires_in` |
-| frame count/size | `bad_frame_count`, `frame_too_large` | 2-6 frames, 4 MB each |
+| frame count/size | `bad_frame_count`, `frame_too_large` | verify 2-6 frames, enrol 2-3; 4 MB each |
 | format/dimensions | `bad_image` | JPEG or PNG by signature only; width and height read from the header (`engine.image_size`, no decoding) must be 1..1280 px (`max_input_side`; the app sends at most 640). The API refuses with `422 bad_image` before any lock or model work |
 | quality | `no_face`, `multiple_faces`, `face_too_small`, `too_dark`, `too_bright`, `too_blurry` | YuNet; face >= 80 px, mean gray 45-220, Laplacian variance >= 40 on a 112x112 crop |
 | replayed still | `static_frames` | mean abs pixel diff < 0.5 on 64x64 thumbnails |
@@ -76,7 +81,8 @@ All in `FaceConfig` (`config.py`), overridable via `FACE_<FIELD>` env vars (e.g.
 - An attacker with a video of the victim, a replay on a screen, or a 3D mask is only stopped by
   the passive model (unproven here). Active turn alone defeats static photos, not video.
 - A photo rotated in front of the camera produces some apparent yaw change.
-- Azure provider: identity + head-pose challenge only; no passive check, no blink.
+- Azure provider: identity + head-pose challenge only; no passive check, no blink. On enrolment it
+  checks the challenge but not that all frames show the same person.
   Azure's `headPose.yaw` sign convention is unverified (`AzureProvider.YAW_SIGN`).
 - Python `bytes` are immutable, so request buffers cannot be zeroed from this code; decoded
   images and `bytearray` inputs are zeroed (best effort). No frame is written anywhere.

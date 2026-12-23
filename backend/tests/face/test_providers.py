@@ -217,10 +217,10 @@ def _az_face(yaw):
 
 def test_azure_enroll_stores_only_person_id():
     p, face, admin = _azure()
-    e = p.enroll([b"a", b"b"])
+    e = p.enroll([b"a", b"b", b"c"], challenge())
     groups = admin.large_person_group
     assert e.provider == "azure" and e.external_id == "p-1" and e.embedding is None
-    assert groups.add_face.call_count == 2
+    assert groups.add_face.call_count == 3
     groups.begin_train.assert_called_once()
     name = groups.create_person.call_args.kwargs["name"]
     assert len(name) == 32  # random uuid, no personal data sent
@@ -231,14 +231,26 @@ def test_azure_enroll_errors_and_cleanup():
     face.detect.side_effect = None
     face.detect.return_value = []
     with pytest.raises(FaceError, match="No face"):
-        p.enroll([b"a", b"b"])
+        p.enroll([b"a", b"b", b"c"], challenge())
     p, face, admin = _azure()
-    face.detect.side_effect = None
-    face.detect.return_value = [_az_face(0)]
     admin.large_person_group.add_face.side_effect = RuntimeError("x")
     with pytest.raises(FaceUnavailableError):
-        p.enroll([b"a", b"b"])
+        p.enroll([b"a", b"b", b"c"], challenge())
     admin.large_person_group.delete_person.assert_called_once()
+
+
+def test_azure_enroll_runs_the_challenge():
+    old = challenge(issued_at=time.time() - 120)
+    for ch, reason in [
+        (old, "challenge_expired"),
+        (challenge("turn_right"), "challenge_failed"),
+        (challenge("blink"), "challenge_failed"),
+    ]:
+        p, _, admin = _azure()
+        with pytest.raises(FaceError) as e:
+            p.enroll([b"a", b"b", b"c"], ch)
+        assert e.value.reason == reason
+        admin.large_person_group.create_person.assert_not_called()
 
 
 def test_azure_verify_pass_and_failures():
@@ -264,7 +276,7 @@ def test_azure_http_errors_map():
     p, face, _ = _azure()
     face.detect.side_effect = Http("bad")
     with pytest.raises(FaceError):
-        p.enroll([b"a", b"b"])
+        p.enroll([b"a", b"b", b"c"], challenge())
     face.detect.side_effect = RuntimeError("down")
     with pytest.raises(FaceUnavailableError):
-        p.enroll([b"a", b"b"])
+        p.enroll([b"a", b"b", b"c"], challenge())

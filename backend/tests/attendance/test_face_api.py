@@ -1,8 +1,24 @@
+import time
+
 import pytest
 
+from app.attendance.face_api import challenge_key
+from app.face import Challenge, sign_challenge
+from app.face.config import FaceConfig
 from tests.face.fakes import frame
 
-from .helpers import API, check_in, enroll, files, ready, verify_face
+from .helpers import (
+    API,
+    challenge,
+    check_in,
+    consent,
+    enroll,
+    enroll_face,
+    files,
+    ready,
+    turn_frames,
+    verify_face,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -16,7 +32,7 @@ async def test_enroll_once_and_encrypted_at_rest(team_org, client, owner_conn):
     h = team_org.headers["emp1"]
     st = (await client.get(f"{API}/face/status", headers=h)).json()
     assert st["enrolled"] and st["provider"] == "opencv"
-    r = await client.post(f"{API}/face/enroll", files=files(frame("emp1", seed=1)), headers=h)
+    r = await enroll_face(client, team_org, "emp1")
     assert r.status_code == 409 and err(r) == "face_already_enrolled"
     blob = await owner_conn.fetchval("SELECT data_enc FROM face_enrollments")
     assert b"embedding" not in blob and b"opencv" not in blob and len(blob) > 100
@@ -24,37 +40,96 @@ async def test_enroll_once_and_encrypted_at_rest(team_org, client, owner_conn):
     assert me["face_enrolled"] is True
 
 
-async def test_enroll_validation(team_org, client):
-    from .helpers import consent
-
-    await consent(client, team_org, "emp1")
-    h = team_org.headers["emp1"]
-    r = await client.post(
-        f"{API}/face/enroll", files=files(*[frame("emp1", seed=i) for i in range(4)]), headers=h
+async def _post_enroll(client, org, token: str, frames):
+    return await client.post(
+        f"{API}/face/enroll",
+        data={"challenge_token": token},
+        files=frames,
+        headers=org.headers["emp1"],
     )
-    assert r.status_code == 422 and err(r) == "bad_frame_count"
-    r = await client.post(f"{API}/face/enroll", files=files(frame("emp1", faces=2)), headers=h)
+
+
+async def test_enroll_validation(team_org, client, owner_conn):
+    await consent(client, team_org, "emp1")
+    token = (await challenge(client, team_org, "emp1"))["token"]
+    for n in (1, 4):
+        r = await _post_enroll(
+            client, team_org, token, files(*[frame("emp1", seed=i) for i in range(n)])
+        )
+        assert r.status_code == 422 and err(r) == "bad_frame_count"
+    r = await _post_enroll(
+        client, team_org, token, files(frame("emp1", faces=2), frame("emp1", 28, seed=2))
+    )
     assert r.status_code == 422 and err(r) == "face_rejected"
-    r = await client.post(f"{API}/face/enroll", files=files(frame("emp1", spoof=0.1)), headers=h)
-    assert err(r) == "face_rejected"
+    assert r.json()["error"]["details"]["reason"] == "multiple_faces"
+    h = team_org.headers["emp1"]
     assert (await client.get(f"{API}/face/status", headers=h)).json()["enrolled"] is False
 
 
-async def test_face_needs_consent_and_module(team_org, client):
-    h = team_org.headers["emp1"]
-    r = await client.post(f"{API}/face/enroll", files=files(frame("emp1")), headers=h)
-    assert err(r) == "consent_required"
-    from .helpers import consent
-
+async def test_enroll_needs_a_valid_challenge(team_org, client, settings, owner_conn):
     await consent(client, team_org, "emp1")
-    await client.patch(
-        f"{API}/org", json={"modules": {"face": False}}, headers=team_org.owner_headers
+    h = team_org.headers["emp1"]
+    fr = turn_frames("emp1", "turn_left")
+    r = await client.post(f"{API}/face/enroll", files=fr, headers=h)
+    assert r.status_code == 422, r.text
+    r = await _post_enroll(client, team_org, "not-a-token", fr)
+    assert r.status_code == 400 and err(r) == "invalid_challenge"
+    expired = sign_challenge(
+        Challenge(
+            id="old",
+            action="turn_left",
+            issued_at=time.time() - 120,
+            expires_in=60,
+            subject=str(team_org.users["emp1"]["id"]),
+        ),
+        challenge_key(settings),
     )
-    r = await client.get(f"{API}/face/challenge", headers=h)
-    assert r.status_code == 403 and err(r) == "module_disabled"
+    r = await _post_enroll(client, team_org, expired, fr)
+    assert r.status_code == 400 and err(r) == "challenge_expired"
+    assert await owner_conn.fetchval("SELECT count(*) FROM face_challenges_used") == 0
+    assert await owner_conn.fetchval("SELECT count(*) FROM face_enrollments") == 0
+
+
+@pytest.mark.parametrize(
+    ("spoof", "wrong_way", "reason"),
+    [(0.1, False, "spoof_detected"), (0.95, True, "challenge_failed")],
+)
+async def test_failed_liveness_on_enroll_is_audited_and_consumes_the_challenge(
+    team_org, client, owner_conn, spoof, wrong_way, reason
+):
+    await consent(client, team_org, "emp1")
+    ch = await challenge(client, team_org, "emp1")
+    action = ch["action"]
+    if wrong_way:
+        action = "turn_right" if action == "turn_left" else "turn_left"
+    r = await _post_enroll(client, team_org, ch["token"], turn_frames("emp1", action, spoof=spoof))
+    assert r.status_code == 422 and err(r) == "face_rejected", r.text
+    assert r.json()["error"]["details"]["reason"] == reason
+    assert await owner_conn.fetchval("SELECT count(*) FROM face_challenges_used") == 1
+    assert await owner_conn.fetchval("SELECT count(*) FROM face_enrollments") == 0
+    audit = (
+        await client.get(f"{API}/audit?action=face.enroll_failed", headers=team_org.owner_headers)
+    ).json()["items"]
+    assert audit[0]["after"] == {"reason": reason, "action": ch["action"]}
+    r = await _post_enroll(client, team_org, ch["token"], turn_frames("emp1", ch["action"]))
+    assert r.status_code == 409 and err(r) == "challenge_used"
+
+
+async def test_enroll_audit_marks_reenrolment(team_org, client):
+    await ready(client, team_org, "emp1")
+    h = team_org.headers["emp1"]
+    assert (await client.delete(f"{API}/face/me", headers=h)).status_code == 204
+    await enroll(client, team_org, "emp1")
+    audit = (
+        await client.get(f"{API}/audit?action=face.enroll", headers=team_org.owner_headers)
+    ).json()["items"]
+    assert [a["after"]["reenrolment"] for a in audit] == [True, False]  # newest first
+    assert all(a["after"]["action"] in FaceConfig().challenge_actions for a in audit)
 
 
 async def test_verify_success_creates_event_and_is_consumed_once(world, client, owner_conn):
+    used = "SELECT count(*) FROM face_challenges_used"
+    before = await owner_conn.fetchval(used)  # the world's enrolments consumed some
     r = await verify_face(client, world, "emp1")
     assert r.status_code == 200 and r.json()["verified"] is True
     assert r.json()["liveness_score"] > 0.5
@@ -64,7 +139,7 @@ async def test_verify_success_creates_event_and_is_consumed_once(world, client, 
         "SELECT count(*) FROM attendance_events WHERE type='face_verified'"
     )
     assert n == 1
-    assert await owner_conn.fetchval("SELECT count(*) FROM face_challenges_used") == 1
+    assert await owner_conn.fetchval(used) == before + 1
 
 
 async def test_challenge_is_single_use_even_after_failure(world, client):
@@ -132,8 +207,6 @@ async def test_challenge_bound_to_user_and_tamper_proof(world, client):
 
 
 async def test_verify_requires_enrolment(team_org, client):
-    from .helpers import consent
-
     await consent(client, team_org, "emp1")
     r = await verify_face(client, team_org, "emp1")
     assert r.status_code == 409 and err(r) == "face_not_enrolled"

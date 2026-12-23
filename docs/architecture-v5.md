@@ -213,6 +213,8 @@ decides and records it:
   the challenge was performed (head yaw from YuNet landmarks / eye openness), and a passive
   anti-spoofing model (MiniFASNet, Apache-2.0, ONNX) on the frontal frame. Only embeddings and
   scores are kept; frames are discarded.
+  `POST /face/enroll` takes a challenge the same way (2-3 frames) and runs the same checks, minus
+  the match to an enrolment.
 
 ## 9. Audit, privacy, retention
 

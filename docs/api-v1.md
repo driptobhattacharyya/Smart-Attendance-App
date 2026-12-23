@@ -202,7 +202,7 @@ is a prunable sample. Check-out of an already-lapsed session returns `200` with 
 
 ## Face
 
-Multipart endpoints use the repeated field `frames` (JPEG, unmirrored front camera); `verify` adds
+Multipart endpoints use the repeated field `frames` (JPEG, unmirrored front camera); `verify` and `enroll` add
 the form field `challenge_token`. A frame that is not JPEG or PNG, or whose header declares more
 than 1280 pixels on a side, is refused with `422 bad_image` before it is decoded. The challenge, status, enroll and verify endpoints need `attendance.self`, consent and module `face`. The two DELETE endpoints need only a signed-in user (the second one a permission, see its row).
 
@@ -210,7 +210,7 @@ than 1280 pixels on a side, is refused with `422 bad_image` before it is decoded
 |---|---|---|
 | GET | `/face/challenge` | `{challenge_id, action: turn_left\|turn_right, expires_in: 60, token}` (signed, bound to the user) |
 | GET | `/face/status` | `{enrolled, provider, enrolled_at}` |
-| POST | `/face/enroll` | 1-3 frames. `201`; `409 face_already_enrolled` (reset first); `422 face_rejected` (message tells why) |
+| POST | `/face/enroll` | `challenge_token` + 2-3 frames (the app sends 3); same active and passive liveness checks as verify, without the match. `201`; `409 face_already_enrolled` (reset first); `409 challenge_used` (single use, pass or fail), `400 invalid_challenge`/`challenge_expired`; `422 face_rejected` with `details.reason` (`challenge_failed`, `spoof_detected`, `static_frames`, ...; message tells why), audited as `face.enroll_failed`; `503 face_unavailable`. The `face.enroll` audit row carries `action` and `reenrolment` |
 | POST | `/face/verify` | `challenge_token` + 2-6 frames (the app sends 3). Success `200 {verified, score, liveness_score, event_id, valid_until}` and a `face_verified` event. Failure `403 face_verification_failed` with `details.reason` (`face_mismatch`, `challenge_failed`, `spoof_detected`, ...). `409 challenge_used` (single use, pass or fail), `400 invalid_challenge`/`challenge_expired`, `409 face_not_enrolled`, `429` after 10 failures in 15 minutes, `503 face_unavailable` |
 | DELETE | `/face/me` | `204`; erase own enrolment |
 | DELETE | `/people/{id}/face` | `people.manage`, or `people.view.team` for someone in the caller's tree (else `404`); `204`, audited `face.delete`. Disabling a user also deletes it |
@@ -318,5 +318,5 @@ days}`; with no body or an empty body it recomputes the current UTC day and the 
 it; `deliver-webhooks` (every minute) -> `{delivered, retrying, failed}`.
 
 Further audit actions: `attendance.rejected`, `attendance.interval_added`, `attendance.event_voided`,
-`face.enroll|delete|verify_failed`, `request.create|approve|reject|cancel`, `policy.create`,
+`face.enroll|enroll_failed|delete|verify_failed`, `request.create|approve|reject|cancel`, `policy.create`,
 `report.export`, `data.export`.

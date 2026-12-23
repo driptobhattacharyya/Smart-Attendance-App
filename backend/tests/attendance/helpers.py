@@ -52,33 +52,42 @@ async def consent(client, org, key: str):
     assert r.status_code == 200, r.text
 
 
-async def enroll(client, org, key: str, who: str | None = None):
-    who = who or key
-    r = await client.post(
-        f"{API}/face/enroll",
-        files=files(frame(who, seed=1), frame(who, seed=2), frame(who, seed=3)),
+async def challenge(client, org, key: str) -> dict:
+    return (await client.get(f"{API}/face/challenge", headers=org.headers[key])).json()
+
+
+def turn_frames(who: str, action: str, *, spoof=0.95):
+    """Frontal frame, then two that perform the challenged head turn."""
+    d = 1 if action == "turn_left" else -1
+    return files(
+        frame(who, 0, seed=10, spoof=spoof),
+        frame(who, 8 * d, seed=11, spoof=spoof),
+        frame(who, 28 * d, seed=12, spoof=spoof),
+    )
+
+
+async def _post_face(client, org, key, path, who, spoof):
+    ch = await challenge(client, org, key)
+    return await client.post(
+        f"{API}/face/{path}",
+        data={"challenge_token": ch["token"]},
+        files=turn_frames(who or key, ch["action"], spoof=spoof),
         headers=org.headers[key],
     )
+
+
+async def enroll_face(client, org, key: str, who: str | None = None, *, spoof=0.95):
+    return await _post_face(client, org, key, "enroll", who, spoof)
+
+
+async def enroll(client, org, key: str, who: str | None = None):
+    r = await enroll_face(client, org, key, who)
     assert r.status_code == 201, r.text
     return r.json()
 
 
 async def verify_face(client, org, key: str, who: str | None = None, *, spoof=0.95):
-    who = who or key
-    h = org.headers[key]
-    ch = (await client.get(f"{API}/face/challenge", headers=h)).json()
-    d = 1 if ch["action"] == "turn_left" else -1
-    r = await client.post(
-        f"{API}/face/verify",
-        data={"challenge_token": ch["token"]},
-        files=files(
-            frame(who, 0, seed=10, spoof=spoof),
-            frame(who, 8 * d, seed=11, spoof=spoof),
-            frame(who, 28 * d, seed=12, spoof=spoof),
-        ),
-        headers=h,
-    )
-    return r
+    return await _post_face(client, org, key, "verify", who, spoof)
 
 
 async def ready(client, org, key: str, office: dict | None = None):

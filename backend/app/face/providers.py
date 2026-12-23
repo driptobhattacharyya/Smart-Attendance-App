@@ -377,19 +377,50 @@ class AzureProvider:
             raise _Reject("multiple_faces")
         return faces[0]
 
-    def enroll(self, frames: list[Frame]) -> EnrolledFace:
-        cfg = self.cfg
+    def _active(self, faces: list[Any], action: str) -> tuple[bool, float, dict[str, Any]]:
+        """Head-pose challenge: (passed, strength, checks["active"])."""
         try:
+            yaws = [self.YAW_SIGN * float(f.face_attributes.head_pose.yaw) for f in faces]
+        except AttributeError:
+            return False, 0.0, {"error": "head_pose_unavailable"}
+        active = lv.evaluate_turn(yaws, action, self.cfg)
+        return active.passed, active.strength, {"passed": active.passed, **active.detail}
+
+    def enroll(
+        self, frames: list[Frame], challenge: Challenge, *, now: float | None = None
+    ) -> EnrolledFace:
+        """Same challenge checks as ``verify`` (no passive check on Azure)."""
+        cfg = self.cfg
+        checks: dict[str, Any] = {"action": challenge.action, "passive": "unavailable_on_azure"}
+
+        def fail(reason: str) -> FaceError:
+            return FaceError(
+                _ENROLL_MESSAGES.get(reason, "The photos could not be used. Try again."),
+                reason=reason,
+                checks=checks,
+            )
+
+        try:
+            if challenge.is_expired(now):
+                raise fail("challenge_expired")
             if not cfg.enroll_min_frames <= len(frames) <= cfg.enroll_max_frames:
                 raise FaceError(
-                    f"Send between {cfg.enroll_min_frames} and {cfg.enroll_max_frames} photos."
+                    f"Send between {cfg.enroll_min_frames} and {cfg.enroll_max_frames} photos.",
+                    reason="bad_frame_count",
+                    checks=checks,
                 )
+            if challenge.action == "blink":
+                checks["active"] = {"error": "blink_unsupported_on_azure"}
+                raise fail("challenge_failed")
             images = [bytes(f) for f in frames]
             try:
-                for im in images:
-                    self._detect_one(im)
+                faces = [self._detect_one(im, attributes=True) for im in images]
             except _Reject as r:
-                raise FaceError(_ENROLL_MESSAGES.get(r.reason, r.reason)) from r
+                checks["quality"] = {"ok": False, "reason": r.reason}
+                raise fail(r.reason) from r
+            passed, _, checks["active"] = self._active(faces, challenge.action)
+            if not passed:
+                raise fail("challenge_failed")
             try:
                 self._ensure_group()
                 person = self._groups.create_person(self._group_id, name=uuid.uuid4().hex)
@@ -474,16 +505,10 @@ class AzureProvider:
             score = float(np.mean(confidences))
             # every frame matches the same enrolled person -> same person across frames
             checks["match"] = {"ok": True, "scores": [round(c, 3) for c in confidences]}
-            try:
-                yaws = [self.YAW_SIGN * float(f.face_attributes.head_pose.yaw) for f in faces]
-            except AttributeError:
-                checks["active"] = {"error": "head_pose_unavailable"}
-                return fail("challenge_failed")
-            active = lv.evaluate_turn(yaws, challenge.action, cfg)
-            checks["active"] = {"passed": active.passed, **active.detail}
-            if not active.passed:
-                return fail("challenge_failed", active.strength)
-            return VerifyResult(True, score, active.strength, checks, "ok")
+            passed, strength, checks["active"] = self._active(faces, challenge.action)
+            if not passed:
+                return fail("challenge_failed", strength)
+            return VerifyResult(True, score, strength, checks, "ok")
         finally:
             _wipe(frames)
 

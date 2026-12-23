@@ -61,8 +61,11 @@ describe("multipart bodies", () => {
     ]);
   });
 
-  it("enroll: frames only", () => {
-    expect(parts(buildEnrollForm([{ uri: "a.jpg" }]))).toEqual([[FRAME_FIELD, "a.jpg"]]);
+  it("enroll: challenge token then frames", () => {
+    expect(parts(buildEnrollForm({ token: "tok" }, [{ uri: "a.jpg" }]))).toEqual([
+      [CHALLENGE_FIELD, "tok"],
+      [FRAME_FIELD, "a.jpg"],
+    ]);
   });
 });
 

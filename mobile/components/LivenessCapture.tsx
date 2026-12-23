@@ -18,7 +18,7 @@ import { captureFrames } from "@/lib/liveness";
 type Phase = "loading" | "ready" | "capturing" | "submitting" | "failed";
 
 type Props = {
-  /** verify: get a challenge and capture 3 frames while the user performs it. enroll: 3 plain frames. */
+  /** Both get a challenge and capture 3 frames while the user performs it; they differ in the upload. */
   mode: "verify" | "enroll";
   onSuccess: () => void;
   /** Called with every failure, e.g. to react to `not_enrolled`. */
@@ -32,7 +32,8 @@ const RADIUS = (RING - STROKE) / 2;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 /**
- * Camera with a progress ring. Verification follows the liveness protocol: the server gives a
+ * Camera with a progress ring. Verification and enrolment follow the liveness protocol: the server
+ * gives a
  * one-time challenge ("turn your head left"), the app takes a frontal frame and then two more
  * while the user moves, compresses them and uploads them with the challenge token.
  */
@@ -40,7 +41,7 @@ export default function LivenessCapture({ mode, onSuccess, onFailure }: Props) {
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
-  const [phase, setPhase] = useState<Phase>(mode === "verify" ? "loading" : "ready");
+  const [phase, setPhase] = useState<Phase>("loading");
   const [challenge, setChallenge] = useState<FaceChallenge | null>(null);
   const [progress, setProgress] = useState(0);
   const [failure, setFailure] = useState<FaceFailure | null>(null);
@@ -67,10 +68,6 @@ export default function LivenessCapture({ mode, onSuccess, onFailure }: Props) {
   const prepare = useCallback(async () => {
     setFailure(null);
     setProgress(0);
-    if (mode === "enroll") {
-      setPhase("ready");
-      return;
-    }
     setPhase("loading");
     try {
       const next = await fetchChallenge();
@@ -80,7 +77,7 @@ export default function LivenessCapture({ mode, onSuccess, onFailure }: Props) {
     } catch (error) {
       fail(describeFaceFailure(error));
     }
-  }, [mode, fail]);
+  }, [fail]);
 
   useEffect(() => {
     prepare();
@@ -99,7 +96,7 @@ export default function LivenessCapture({ mode, onSuccess, onFailure }: Props) {
       if (!mounted.current) return;
       setPhase("submitting");
       if (mode === "enroll") {
-        await enrollFace(frames);
+        await enrollFace(challenge!, frames);
         if (mounted.current) onSuccess();
         return;
       }
@@ -124,21 +121,17 @@ export default function LivenessCapture({ mode, onSuccess, onFailure }: Props) {
     );
   }
 
-  const instruction =
-    mode === "verify" && challenge ? ACTION_INSTRUCTION[challenge.action] : "Look straight at the camera";
+  const instruction = challenge ? ACTION_INSTRUCTION[challenge.action] : "Look straight at the camera";
   const busy = phase === "loading" || phase === "submitting";
 
   let headline = "";
   let detail = "";
   if (phase === "loading") headline = "Getting ready...";
   else if (phase === "ready") {
-    headline = mode === "verify" ? "Look straight at the camera, then tap Start" : "Look straight at the camera";
-    detail =
-      mode === "verify"
-        ? `When the ring starts: ${instruction.toLowerCase()}.`
-        : "Keep your face in the circle and hold still while we take a few photos.";
+    headline = "Look straight at the camera, then tap Start";
+    detail = `When the ring starts: ${instruction.toLowerCase()}.`;
   } else if (phase === "capturing") {
-    headline = mode === "verify" ? instruction : "Hold still";
+    headline = instruction;
   } else if (phase === "submitting") headline = "Checking...";
   else if (phase === "failed") headline = failure?.message ?? "Face check failed.";
 

@@ -3,7 +3,7 @@
 //
 //   GET  /face/challenge -> {challenge_id, action: turn_left|turn_right|blink, expires_in: 60, token}
 //   POST /face/verify    multipart: challenge_token + 2-6 `frames` (we send 3) -> {verified, ...}
-//   POST /face/enroll    multipart: 1-3 `frames`                               -> {enrolled}
+//   POST /face/enroll    multipart: challenge_token + 2-3 `frames` (we send 3) -> {enrolled}
 //
 // `token` is the signed challenge (face-liveness.md: sign_challenge); if the server only returns
 // `challenge_id` that is sent instead. Each challenge is single use: after ANY failure fetch a
@@ -19,7 +19,7 @@ export const FACE_ENDPOINTS = {
 
 export const FRAME_FIELD = "frames";
 export const CHALLENGE_FIELD = "challenge_token";
-/** Frames per verification (server accepts 2-6) and per enrolment (1-3). */
+/** Frames per verification (server accepts 2-6) and per enrolment (2-3). */
 export const VERIFY_FRAME_COUNT = 3;
 export const ENROLL_FRAME_COUNT = 3;
 
@@ -29,7 +29,7 @@ export type FaceChallenge = {
   challenge_id: string;
   action: FaceAction;
   expires_in: number;
-  /** What goes back to /face/verify. */
+  /** What goes back to /face/verify and /face/enroll. */
   token: string;
 };
 
@@ -72,17 +72,14 @@ export function buildVerifyForm(challenge: Pick<FaceChallenge, "token">, frames:
   return form;
 }
 
-export function buildEnrollForm(frames: Frame[]): FormData {
-  const form = new FormData();
-  frames.forEach((frame, i) => form.append(FRAME_FIELD, frameFile(frame, i)));
-  return form;
-}
+/** Enrolment sends the same body as verification. */
+export const buildEnrollForm = buildVerifyForm;
 
 export const verifyFace = (challenge: FaceChallenge, frames: Frame[]) =>
   apiFetch<FaceVerifyResult>(FACE_ENDPOINTS.VERIFY, { form: buildVerifyForm(challenge, frames) });
 
-export const enrollFace = (frames: Frame[]) =>
-  apiFetch<{ enrolled?: boolean }>(FACE_ENDPOINTS.ENROLL, { form: buildEnrollForm(frames) });
+export const enrollFace = (challenge: FaceChallenge, frames: Frame[]) =>
+  apiFetch<{ enrolled?: boolean }>(FACE_ENDPOINTS.ENROLL, { form: buildEnrollForm(challenge, frames) });
 
 // ---- failures -------------------------------------------------------------------------
 

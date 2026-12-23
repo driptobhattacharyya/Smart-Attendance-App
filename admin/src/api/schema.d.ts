@@ -1443,6 +1443,8 @@ export interface components {
         };
         /** Body_enroll_api_v1_face_enroll_post */
         Body_enroll_api_v1_face_enroll_post: {
+            /** Challenge Token */
+            challenge_token: string;
             /** Frames */
             frames: string[];
         };
@@ -1485,10 +1487,7 @@ export interface components {
             active?: boolean | null;
             /** Department */
             department?: string | null;
-            /**
-             * Email
-             * Format: email
-             */
+            /** Email */
             email: string;
             /** Employee Code */
             employee_code?: string | null;
@@ -2333,18 +2332,12 @@ export interface components {
         };
         /** RecomputeIn */
         RecomputeIn: {
-            /**
-             * End
-             * Format: date
-             */
-            end: string;
+            /** End */
+            end?: string | null;
             /** Org Id */
             org_id?: string | null;
-            /**
-             * Start
-             * Format: date
-             */
-            start: string;
+            /** Start */
+            start?: string | null;
             /** User Id */
             user_id?: string | null;
         };
@@ -4282,7 +4275,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["RecomputeIn"];
             };
