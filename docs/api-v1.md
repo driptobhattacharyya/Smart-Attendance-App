@@ -170,7 +170,7 @@ Check-in rejections (all `{"error": {code, message, details}}`):
 |---|---|---|
 | `consent_required`, `module_disabled` | 403 | consent missing; module off (`wfh` for remote) |
 | `mock_location` | 403 | `location.mock`; audited as `attendance.rejected` |
-| `location_stale`, `location_inaccurate` | 403 | (also for remote check-in when a location is sent) fix older than `location_max_age_seconds` (120) / worse than `location_max_accuracy_m` (100) |
+| `location_stale`, `location_inaccurate` | 403 | office check-in only (a remote check-in records them, see below): fix older than `location_max_age_seconds` (120) / worse than `location_max_accuracy_m` (100) |
 | `location_required` | 400 | geofence applies and no location sent |
 | `outside_geofence` | 403 | `details.distance_m`, `radius_m` |
 | `rooted_device` | 403 | org setting `block_rooted_devices` (default on); audited |
@@ -184,10 +184,13 @@ Check-in rejections (all `{"error": {code, message, details}}`):
 | `already_checked_in` | 409 | an open session exists (a lapsed one is auto-closed first) |
 
 Remote mode: a location is optional and never checked against the office geofence. If one is sent,
-check-in runs the mock, staleness and accuracy checks above and records the coordinates in the event
-(stripped by retention like office ones). `rooted_device` applies to remote check-in. On a remote
-heartbeat a mock fix or a blocked rooted device returns `state: "outside"` and closes the session, as
-in the office; a stale or inaccurate fix or no fix changes nothing.
+only a mock fix is refused (`mock_location`). A stale or inaccurate fix is accepted, and the event
+payload's `location.problem` is `location_stale` or `location_inaccurate` (absent for a good fix).
+The coordinates are recorded in the event and stripped by retention like office ones.
+`rooted_device` applies to remote check-in. On a remote heartbeat a mock fix or a blocked rooted
+device returns `state: "outside"` and closes the session, as in the office. A stale or inaccurate
+fix keeps `state: "present"` with `reason: "location_unreliable"` (recorded on the presence sample);
+no fix changes nothing (`reason: "remote"`).
 
 Heartbeat: `409 not_checked_in`; `409 session_expired` when the grace window (`heartbeat_grace_minutes`,
 15) elapsed (the session was auto-closed at the last evidence, check in again). Leaving the geofence,

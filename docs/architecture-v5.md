@@ -187,11 +187,14 @@ events (`interval_added` for corrections, day status for leave, an allowance for
 transaction, audited.
 
 ### WFH (module `wfh`)
-With an approved WFH request (or policy `wfh_days`), `POST /attendance/check-in` with
+With an approved WFH request (or policy `wfh_weekdays`), `POST /attendance/check-in` with
 `mode: "remote"` skips geofence and proximity. It requires face only when the `face` module and
-`require_face` are on. A location is optional; when one is sent, the server runs the same mock,
-staleness and accuracy checks as for an office check-in and records it in the event, so retention
-strips it the same way. Remote check-ins and heartbeats apply the rooted-device rule too.
+`require_face` are on. A location is optional; when one is sent, a mock fix is refused and the
+coordinates are recorded in the event (retention strips them like office ones). A stale or
+inaccurate fix is not refused, because no geofence or distance depends on it for remote; the event's
+`location.problem` records `location_stale` or `location_inaccurate` instead, and a remote heartbeat
+with such a fix keeps the session as `present` with reason `location_unreliable`. The rooted-device
+rule applies to remote check-ins and heartbeats too.
 
 ## 8. Trust signals from the phone
 

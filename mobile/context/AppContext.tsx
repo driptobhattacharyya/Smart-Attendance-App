@@ -539,9 +539,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             // The server closed the session (we are outside the office).
             setOpenSession(null);
             setAttendanceMessage(
-              result.state === "outside"
-                ? "You are outside the office area, so your work session was closed."
-                : "Your work session was closed."
+              result.reason === "mock_location"
+                ? "A mock location was detected, so your work session was closed."
+                : result.reason === "rooted_device"
+                  ? "This device is rooted, so your work session was closed."
+                  : result.state === "outside"
+                    ? "You are outside the office area, so your work session was closed."
+                    : "Your work session was closed."
             );
           } else {
             setOpenSession(result.session);
