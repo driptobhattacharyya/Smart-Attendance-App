@@ -456,3 +456,68 @@ async def test_app_role_cannot_read_rate_limit_ledger(cluster):
             await conn.fetch("SELECT * FROM auth_attempts")
     finally:
         await conn.close()
+
+
+async def test_bad_token_never_reaches_the_hasher(org, client, monkeypatch):
+    from app.core.security import PasswordHasher
+
+    calls = []
+    real = PasswordHasher.hash
+
+    async def counting(self, password):
+        calls.append(password)
+        return await real(self, password)
+
+    monkeypatch.setattr(PasswordHasher, "hash", counting)
+    for path, body in (
+        ("password/reset", {"token": "pw_nope-nope-nope", "new_password": PASSWORD}),
+        ("invite/accept", {"token": "iv_nope-nope-nope", "password": PASSWORD}),
+    ):
+        r = await client.post(f"{API}/auth/{path}", json=body)
+        assert r.status_code == 400
+    assert calls == []
+
+
+async def test_failed_hash_leaves_the_reset_token_usable(org, client, mailbox, monkeypatch):
+    from app.core.security import PasswordHasher
+
+    await client.post(f"{API}/auth/password/forgot", json={"email": org.owner_email})
+    token = reset_token(mailbox, org.owner_email)
+    real = PasswordHasher.hash
+
+    async def boom(self, password):
+        raise RuntimeError("hasher down")
+
+    monkeypatch.setattr(PasswordHasher, "hash", boom)
+    with pytest.raises(RuntimeError):
+        await client.post(
+            f"{API}/auth/password/reset", json={"token": token, "new_password": PASSWORD}
+        )
+    monkeypatch.setattr(PasswordHasher, "hash", real)
+    ok = await client.post(
+        f"{API}/auth/password/reset", json={"token": token, "new_password": PASSWORD}
+    )
+    assert ok.status_code == 200
+
+
+async def test_concurrent_resets_with_one_token_set_one_password(org, client, mailbox):
+    import asyncio
+
+    await client.post(f"{API}/auth/password/forgot", json={"email": org.owner_email})
+    token = reset_token(mailbox, org.owner_email)
+    rs = await asyncio.gather(
+        *(
+            client.post(
+                f"{API}/auth/password/reset",
+                json={"token": token, "new_password": f"password-number-{i}"},
+            )
+            for i in range(2)
+        )
+    )
+    assert sorted(r.status_code for r in rs) == [200, 400]
+    winner = next(i for i, r in enumerate(rs) if r.status_code == 200)
+    login = await client.post(
+        f"{API}/auth/login",
+        json={"email": org.owner_email, "password": f"password-number-{winner}"},
+    )
+    assert login.status_code == 200

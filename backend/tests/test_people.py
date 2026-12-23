@@ -258,3 +258,51 @@ async def test_nul_byte_in_person_fields_is_a_422(team_org, client):
     office = {"name": "Of\x00fice", "latitude": 1.0, "longitude": 1.0}
     r = await client.post(f"{API}/places/offices", json=office, headers=h)
     assert r.status_code == 422, r.text
+
+
+async def test_invite_resend_is_limited_per_person(org, client, mailbox):
+    r = await client.post(
+        f"{API}/people", json={"name": "Vic", "email": "vic@example.com"}, headers=org.owner_headers
+    )
+    uid = r.json()["id"]
+    for _ in range(4):  # the create was the first of five
+        ok = await client.post(f"{API}/people/{uid}/invite", headers=org.owner_headers)
+        assert ok.status_code == 200
+    blocked = await client.post(f"{API}/people/{uid}/invite", headers=org.owner_headers)
+    assert blocked.status_code == 429 and blocked.headers["Retry-After"] == "3600"
+    assert len(mailbox.to("vic@example.com")) == 5
+    other = await client.post(
+        f"{API}/people", json={"name": "Wes", "email": "wes@example.com"}, headers=org.owner_headers
+    )
+    assert other.status_code == 201  # another person is not affected
+
+
+async def test_invite_mail_is_limited_per_organization(org, client, mailbox, monkeypatch):
+    from app.people import mail_system
+
+    monkeypatch.setattr(mail_system, "ORG_LIMIT", 3)
+    for i in range(3):
+        r = await client.post(
+            f"{API}/people",
+            json={"name": f"P{i}", "email": f"p{i}@example.com"},
+            headers=org.owner_headers,
+        )
+        assert r.status_code == 201
+    r = await client.post(
+        f"{API}/people", json={"name": "P9", "email": "p9@example.com"}, headers=org.owner_headers
+    )
+    assert r.status_code == 429 and mailbox.to("p9@example.com") == []
+
+
+async def test_admin_cannot_revoke_or_list_owner_sessions(team_org, client):
+    owner_id, h = team_org.users["owner"]["id"], team_org.headers["admin"]
+    assert (await client.get(f"{API}/people/{owner_id}/sessions", headers=h)).status_code == 403
+    assert (
+        await client.post(f"{API}/people/{owner_id}/revoke-sessions", headers=h)
+    ).status_code == 403
+    still = await client.get(f"{API}/people/me", headers=team_org.owner_headers)
+    assert still.status_code == 200
+    mine = team_org.users["emp1"]["id"]  # other people are still reachable
+    assert (await client.get(f"{API}/people/{mine}/sessions", headers=h)).status_code == 200
+    own = await client.get(f"{API}/people/{owner_id}/sessions", headers=team_org.owner_headers)
+    assert own.status_code == 200

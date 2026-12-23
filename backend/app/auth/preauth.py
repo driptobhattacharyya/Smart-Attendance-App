@@ -282,12 +282,15 @@ async def _consume_token(s: AsyncSession, token: str, kind: str) -> AuthToken:
 async def reset_password(
     database: Database, hasher: PasswordHasher, token: str, new_password: str, *, ip: str | None
 ) -> None:
-    new_hash = await hasher.hash(new_password)
     async with database.system_session() as s:
+        # Consume first: an invalid token costs no Argon2 work. The UPDATE holds the row lock
+        # until commit, so a second request with the same token waits, then finds it used; if
+        # hashing raises, the transaction rolls back and the token is not consumed.
         row = await _consume_token(s, token, "reset")
         user = (await s.execute(select(User).where(User.id == row.user_id))).scalar_one()
         if user.status != "active":
             raise AppError(400, "invalid_token", "This link is invalid, expired or already used")
+        new_hash = await hasher.hash(new_password)
         user.password_hash = new_hash
         await revoke_user_sessions(s, user.id)
         await write_audit(
@@ -310,12 +313,12 @@ async def accept_invite(
     ip: str | None,
     user_agent: str | None,
 ) -> LoginOut:
-    new_hash = await hasher.hash(data.password)
     async with database.system_session() as s:
-        row = await _consume_token(s, data.token, "invite")
+        row = await _consume_token(s, data.token, "invite")  # before hashing; see reset_password
         user = (await s.execute(select(User).where(User.id == row.user_id))).scalar_one()
         if user.status != "invited":
             raise AppError(400, "invalid_token", "This link is invalid, expired or already used")
+        new_hash = await hasher.hash(data.password)
         org = (
             await s.execute(select(Organization).where(Organization.id == user.org_id))
         ).scalar_one()

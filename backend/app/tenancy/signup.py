@@ -37,7 +37,6 @@ async def signup_org(
     """Returns ``(org, owner, tokens)``."""
     if not settings.allow_signup:
         raise AppError(403, "signup_disabled", "Self-service signup is disabled")
-    password_hash = await hasher.hash(data.password)
     email = data.email.lower()
     try:
         async with database.system_session() as s:
@@ -79,6 +78,7 @@ async def signup_org(
             s.add(org)
             await s.flush()
             await seed_builtin_roles(s, org.id)
+            password_hash = await hasher.hash(data.password)  # after the cheap refusals above
             owner = User(
                 id=uuid.uuid4(),
                 org_id=org.id,
