@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 
 API = "/api/v1"
 
@@ -91,14 +91,21 @@ async def test_bulk_nul_is_a_row_error_and_other_rows_go_on(org, client):
     assert res[4]["user_id"]
 
 
-def test_every_route_has_the_check():
-    from app.core.nul import refuse_nul
+def api_routes():
+    """Every route, through included routers (``app.routes`` holds those as opaque objects)."""
     from app.main import app
 
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            calls = [d.call for d in route.dependant.dependencies]
-            assert refuse_nul in calls, f"{route.methods} {route.path} lacks refuse_nul"
+    return list(iter_route_contexts(app.routes))
+
+
+def test_every_route_has_the_check():
+    from app.core.nul import refuse_nul
+
+    routes = [r for r in api_routes() if isinstance(r.original_route, APIRoute)]
+    assert len(routes) > 50, len(routes)
+    for route in routes:
+        calls = [d.call for d in route.dependant.dependencies]
+        assert refuse_nul in calls, f"{route.methods} {route.path} lacks refuse_nul"
 
 
 async def test_nul_key_with_a_lone_surrogate_is_a_422(org, client):
@@ -175,6 +182,6 @@ async def test_bulk_email_with_nul_is_a_row_error(org, client):
 def test_no_route_the_check_cannot_cover():
     from starlette.routing import Mount, WebSocketRoute
 
-    from app.main import app
-
-    assert not [r for r in app.routes if isinstance(r, Mount | WebSocketRoute)]
+    routes = api_routes()
+    assert len(routes) > 50, len(routes)
+    assert not [r for r in routes if isinstance(r.original_route, Mount | WebSocketRoute)]
