@@ -102,6 +102,14 @@ describe("rejection messages", () => {
     expect(describeFaceFailure(err).code).toBe("spoof_detected");
   });
 
+  it("keeps the code when details.reason has no message of its own", () => {
+    const err = new ApiError("The face challenge is not valid", 400, "challenge_expired", { reason: "expired" });
+    expect(describeFaceFailure(err)).toMatchObject({
+      code: "challenge_expired",
+      message: "That took too long. Let's try again.",
+    });
+  });
+
   it("does not offer a retry when it cannot help", () => {
     expect(describeFaceFailure(new ApiError("x", 409, "not_enrolled")).retry).toBe(false);
     expect(describeFaceFailure(new ApiError("Enrol your face first", 409, "face_not_enrolled"))).toMatchObject({

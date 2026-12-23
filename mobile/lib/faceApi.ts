@@ -121,7 +121,9 @@ export function describeFaceFailure(input: unknown): FaceFailure {
   let code = "unknown";
   let serverMessage: string | undefined;
   if (isApiError(input)) {
-    code = typeof input.details?.reason === "string" ? input.details.reason : input.code;
+    const reason = input.details?.reason;
+    // A reason without a message of its own (e.g. "expired") must not hide the code's message.
+    code = typeof reason === "string" && MSG[reason] ? reason : input.code;
     serverMessage = input.message;
     if (input.status === 0) {
       return { code: "network_error", message: input.message, retry: true };
