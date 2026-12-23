@@ -115,6 +115,18 @@ async def test_failed_liveness_on_enroll_is_audited_and_consumes_the_challenge(
     assert r.status_code == 409 and err(r) == "challenge_used"
 
 
+async def test_too_many_failed_enrolments_are_throttled(team_org, client, owner_conn):
+    await consent(client, team_org, "emp1")
+    for _ in range(10):
+        r = await enroll_face(client, team_org, "emp1", spoof=0.1)
+        assert r.status_code == 422 and err(r) == "face_rejected", r.text
+    r = await enroll_face(client, team_org, "emp1")
+    assert r.status_code == 429 and err(r) == "rate_limited", r.text
+    assert r.headers["retry-after"] == "900"
+    assert await owner_conn.fetchval("SELECT count(*) FROM face_challenges_used") == 10
+    assert await owner_conn.fetchval("SELECT count(*) FROM face_enrollments") == 0
+
+
 async def test_enroll_audit_marks_reenrolment(team_org, client):
     await ready(client, team_org, "emp1")
     h = team_org.headers["emp1"]

@@ -173,6 +173,31 @@ async def _consume(ctx: Ctx, challenge: Challenge) -> None:
         raise conflict("challenge_used", "This face challenge was already used")
 
 
+# ------------------------------------------------------------------------------ throttle
+
+
+async def _throttle_failures(ctx: Ctx, action: str, now: datetime) -> None:
+    """429 after ``MAX_FAILED_VERIFICATIONS`` audited ``action`` failures in ``FAILED_WINDOW``."""
+    failed = (
+        await ctx.db.execute(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(
+                AuditLog.actor_user_id == ctx.user_id,
+                AuditLog.action == action,
+                AuditLog.at > now - FAILED_WINDOW,
+            )
+        )
+    ).scalar_one()
+    if failed >= MAX_FAILED_VERIFICATIONS:
+        raise AppError(
+            429,
+            "rate_limited",
+            "Too many failed face checks; try again later",
+            headers={"Retry-After": str(int(FAILED_WINDOW.total_seconds()))},
+        )
+
+
 # ------------------------------------------------------------------------------ enrol
 
 
@@ -187,6 +212,7 @@ async def enroll(ctx: Ctx, token: str, files: list[UploadFile]) -> dict[str, Any
             "face_already_enrolled",
             "A face is already enrolled; ask your administrator to reset it first",
         )
+    await _throttle_failures(ctx, "face.enroll_failed", utcnow())
     frames = await read_frames(files, cfg, low=cfg.enroll_min_frames, high=cfg.enroll_max_frames)
     provider = await get_provider(ctx)
     await _consume(ctx, challenge)
@@ -255,20 +281,6 @@ async def status(ctx: Ctx) -> dict[str, Any]:
 # ------------------------------------------------------------------------------ verify
 
 
-async def _recent_failures(ctx: Ctx, now: datetime) -> int:
-    return (
-        await ctx.db.execute(
-            select(func.count())
-            .select_from(AuditLog)
-            .where(
-                AuditLog.actor_user_id == ctx.user_id,
-                AuditLog.action == "face.verify_failed",
-                AuditLog.at > now - FAILED_WINDOW,
-            )
-        )
-    ).scalar_one()
-
-
 async def verify(ctx: Ctx, token: str, files: list[UploadFile]) -> JSONResponse:
     """Returns the HTTP response itself: a failed verification must *commit* (it consumed the
     challenge and is audited), so it is a returned 403, not a raised error."""
@@ -280,13 +292,7 @@ async def verify(ctx: Ctx, token: str, files: list[UploadFile]) -> JSONResponse:
     row = await get_enrollment(ctx.db, ctx.user_id)
     if row is None:
         raise conflict("face_not_enrolled", "Enrol your face first")
-    if await _recent_failures(ctx, now) >= MAX_FAILED_VERIFICATIONS:
-        raise AppError(
-            429,
-            "rate_limited",
-            "Too many failed face checks; try again later",
-            headers={"Retry-After": str(int(FAILED_WINDOW.total_seconds()))},
-        )
+    await _throttle_failures(ctx, "face.verify_failed", now)
     frames = await read_frames(files, cfg, low=1, high=cfg.max_frames)
     await _consume(ctx, challenge)
 

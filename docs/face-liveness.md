@@ -14,7 +14,8 @@ only embeddings and scores are kept.
 Enrolment is the same flow: `POST /face/enroll` takes the challenge token and 2-3 frames, records
 `ch.id` as used, then `provider.enroll(frames, ch)` runs every check below except the match to an
 enrolment. A rejection raises `FaceError` with `reason`; the API answers `422 face_rejected` with
-`details.reason` and audits `face.enroll_failed`.
+`details.reason` and audits `face.enroll_failed`. After 10 failed enrolments (and, counted
+separately, 10 failed verifications) in 15 minutes the endpoint answers `429` with `Retry-After`.
 
 ## Checks (in order, first failure wins; `VerifyResult.reason`)
 
