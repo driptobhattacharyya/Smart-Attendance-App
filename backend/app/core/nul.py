@@ -8,32 +8,43 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from itertools import islice
 from typing import Any
 
 from fastapi import Request, params
 from fastapi.exceptions import RequestValidationError
 
 MESSAGE = "must not contain NUL bytes"
+# Each location can be as long as the body is deep, so only the first few are reported.
+MAX_REPORTED = 20
 # Endpoints that report NUL per item instead of failing the whole request (bulk sync rows).
 PER_ITEM_ATTR = "nul_checked_per_item"
 
 
 def nul_paths(value: Any, loc: tuple[str, ...] = ()) -> Iterator[tuple[str, ...]]:
     """Locations of every string, dict key or nested value holding a NUL. Iterative, so a deeply
-    nested value cannot hit the recursion limit."""
-    stack = [(value, loc)]
+    nested value cannot hit the recursion limit. One shared path, copied only on a hit, so memory
+    follows the depth and not depth x width."""
+    keys: list[Any] = []  # the key each open container was entered by (None for the root)
+    stack: list[Iterator[tuple[Any, Any]]] = [iter([(None, value)])]
+
+    def path(k: Any) -> tuple[str, ...]:
+        return (*loc, *map(str, [*keys, k][1:]))
+
     while stack:
-        v, at = stack.pop()
-        if isinstance(v, str):
-            if "\x00" in v:
-                yield at
-        elif isinstance(v, dict):
-            for k, item in v.items():
-                if "\x00" in str(k):
-                    yield (*at, str(k))
-                stack.append((item, (*at, str(k))))
-        elif isinstance(v, list):
-            stack.extend((item, (*at, str(i))) for i, item in enumerate(v))
+        for k, v in stack[-1]:
+            if isinstance(k, str) and "\x00" in k:
+                yield path(k)
+            if isinstance(v, str):
+                if "\x00" in v:
+                    yield path(k)
+            elif isinstance(v, dict | list):
+                keys.append(k)
+                stack.append(iter(v.items()) if isinstance(v, dict) else enumerate(v))
+                break  # descend; this iterator resumes where it stopped
+        else:
+            stack.pop()
+            del keys[-1:]
 
 
 def has_nul(value: Any) -> bool:
@@ -58,7 +69,7 @@ async def refuse_nul(request: Request) -> None:
             raise RequestValidationError(
                 [{"type": "too_deep", "loc": ("body",), "msg": "nested too deeply", "input": None}]
             ) from None
-        found += [("body", *p) for p in nul_paths(body)]
+        found += [("body", *p) for p in islice(nul_paths(body), MAX_REPORTED)]
     if found:
         raise RequestValidationError(
             [{"type": "nul_byte", "loc": loc, "msg": MESSAGE, "input": None} for loc in found]

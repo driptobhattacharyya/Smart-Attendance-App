@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import tracemalloc
+
 import pytest
 from fastapi.routing import APIRoute, iter_route_contexts
 
@@ -106,6 +108,42 @@ def test_every_route_has_the_check():
     for route in routes:
         calls = [d.call for d in route.dependant.dependencies]
         assert refuse_nul in calls, f"{route.methods} {route.path} lacks refuse_nul"
+
+
+def test_nul_paths_names_keys_values_and_indexes():
+    from app.core.nul import nul_paths
+
+    value = {"a": {"k\x00": 1}, "b": ["ok", ["x\x00"]], "c": "y\x00", "d": [{}, [], 1, None]}
+    assert list(nul_paths(value)) == [("a", "k\x00"), ("b", "1", "0"), ("c",)]
+    assert list(nul_paths("\x00", ("q",))) == [("q",)]
+    assert list(nul_paths({"k\x00": "v\x00"}, ("body",))) == [("body", "k\x00")] * 2
+
+
+def test_nul_paths_memory_does_not_grow_with_depth_times_width():
+    from app.core.nul import nul_paths
+
+    value: list = [0] * 40_000 + ["\x00"]
+    for _ in range(4000):
+        value = [value]
+    tracemalloc.start()
+    try:
+        found = list(nul_paths(value))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert found == [("0",) * 4000 + ("40000",)]
+    assert peak < 20_000_000, peak
+
+
+async def test_many_deep_nuls_report_only_the_first_few(org, client):
+    body = "[" * 500 + ",".join(['"\\u0000"'] * 5000) + "]" * 500
+    r = await client.patch(
+        f"{API}/org",
+        content=body,
+        headers={**org.owner_headers, "content-type": "application/json"},
+    )
+    assert r.status_code == 422, r.text
+    assert len(r.json()["error"]["details"]["errors"]) == 20
 
 
 async def test_nul_key_with_a_lone_surrogate_is_a_422(org, client):
