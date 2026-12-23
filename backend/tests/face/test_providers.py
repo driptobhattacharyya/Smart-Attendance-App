@@ -13,8 +13,9 @@ from app.face.types import Challenge
 from .fakes import FakeEngine, FakeSpoof, frame
 
 
-def challenge(action="turn_left", **kw):
-    return Challenge(id="c1", action=action, issued_at=time.time(), expires_in=60, **kw)
+def challenge(action="turn_left", issued_at=None, **kw):
+    issued_at = time.time() if issued_at is None else issued_at
+    return Challenge(id="c1", action=action, issued_at=issued_at, expires_in=60, **kw)
 
 
 @pytest.fixture
@@ -27,17 +28,17 @@ def provider(engine):
     return OpenCVProvider(engine, FakeSpoof(engine), FaceConfig())
 
 
-@pytest.fixture
-def alice(provider):
-    return provider.enroll([frame("alice", seed=1), frame("alice", seed=2), frame("alice", seed=3)])
-
-
 def good_frames(who="alice", direction=1, spoof=0.95):
     return [
         frame(who, 0, seed=10, spoof=spoof),
         frame(who, 8 * direction, seed=11, spoof=spoof),
         frame(who, 28 * direction, seed=12, spoof=spoof),
     ]
+
+
+@pytest.fixture
+def alice(provider):
+    return provider.enroll(good_frames(), challenge())
 
 
 # ---------------------------------------------------------------- enrolment
@@ -53,29 +54,50 @@ def test_enroll_averages_and_normalises(alice):
 
 def test_enroll_frame_count_bounds(provider):
     with pytest.raises(FaceError):
-        provider.enroll([])
+        provider.enroll([], challenge())
     with pytest.raises(FaceError):
-        provider.enroll([frame("alice", seed=i) for i in range(4)])
-    assert provider.enroll([frame("alice", seed=1)]).frames_used == 1
+        provider.enroll([*good_frames(), frame("alice", 28, seed=13)], challenge())
+    # one photo is no longer enough: the challenge needs a frontal and a later frame
+    with pytest.raises(FaceError) as e:
+        provider.enroll([frame("alice", seed=1)], challenge())
+    assert e.value.reason == "bad_frame_count"
+    assert provider.enroll(good_frames()[::2], challenge()).frames_used == 2
+
+
+def test_enroll_runs_the_challenge_and_liveness_checks(provider):
+    """The same active and passive checks as verification (audit F3)."""
+    cases = [
+        (good_frames(direction=-1), challenge(), "challenge_failed"),  # wrong way
+        ([frame("alice", seed=1), frame("alice", seed=2)], challenge(), "challenge_failed"),
+        ([frame("alice", seed=1)] * 3, challenge(), "static_frames"),
+        (good_frames(), challenge(issued_at=time.time() - 120), "challenge_expired"),
+    ]
+    for frames, ch, reason in cases:
+        with pytest.raises(FaceError) as e:
+            provider.enroll(frames, ch)
+        assert e.value.reason == reason and e.value.checks["action"] == ch.action
 
 
 def test_enroll_rejects_mixed_identities(provider):
-    with pytest.raises(FaceError, match="same person"):
-        provider.enroll([frame("alice", seed=1), frame("bob", seed=2)])
+    mixed = [frame("alice", 0, seed=1), frame("bob", 8, seed=2), frame("bob", 28, seed=3)]
+    with pytest.raises(FaceError, match="same person") as e:
+        provider.enroll(mixed, challenge())
+    assert e.value.checks["same_person"]["ok"] is False
 
 
 def test_enroll_rejects_no_face_multiple_faces_and_garbage(provider):
     with pytest.raises(FaceError, match="No face"):
-        provider.enroll([frame("alice", faces=0)])
+        provider.enroll([frame("alice", faces=0), frame("alice", 28, seed=2)], challenge())
     with pytest.raises(FaceError, match="More than one"):
-        provider.enroll([frame("alice", faces=2)])
+        provider.enroll([frame("alice", faces=2), frame("alice", 28, seed=2)], challenge())
     with pytest.raises(FaceError, match="read"):
-        provider.enroll([b"not json"])
+        provider.enroll([b"not json", b"x"], challenge())
 
 
 def test_enroll_rejects_spoofed_photo(provider):
-    with pytest.raises(FaceError, match="screen or print"):
-        provider.enroll([frame("alice", seed=1, spoof=0.05)])
+    with pytest.raises(FaceError, match="screen or print") as e:
+        provider.enroll(good_frames(spoof=0.05), challenge())
+    assert e.value.reason == "spoof_detected"
 
 
 # ---------------------------------------------------------------- verify
@@ -209,13 +231,13 @@ def test_azure_enroll_errors_and_cleanup():
     face.detect.side_effect = None
     face.detect.return_value = []
     with pytest.raises(FaceError, match="No face"):
-        p.enroll([b"a"])
+        p.enroll([b"a", b"b"])
     p, face, admin = _azure()
     face.detect.side_effect = None
     face.detect.return_value = [_az_face(0)]
     admin.large_person_group.add_face.side_effect = RuntimeError("x")
     with pytest.raises(FaceUnavailableError):
-        p.enroll([b"a"])
+        p.enroll([b"a", b"b"])
     admin.large_person_group.delete_person.assert_called_once()
 
 
@@ -242,7 +264,7 @@ def test_azure_http_errors_map():
     p, face, _ = _azure()
     face.detect.side_effect = Http("bad")
     with pytest.raises(FaceError):
-        p.enroll([b"a"])
+        p.enroll([b"a", b"b"])
     face.detect.side_effect = RuntimeError("down")
     with pytest.raises(FaceUnavailableError):
-        p.enroll([b"a"])
+        p.enroll([b"a", b"b"])

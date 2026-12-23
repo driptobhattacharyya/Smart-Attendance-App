@@ -206,3 +206,70 @@ async def test_me_and_export(world, client):
     assert exp["face"]["enrolled"] is True and "embedding" not in str(exp)
     assert {e["type"] for e in exp["events"]} >= {"check_in", "face_verified"}
     assert exp["days"] and exp["consents"]
+
+
+async def test_withdrawing_consent_deletes_the_face_template(world, client, owner_conn):
+    uid = world.users["emp1"]["id"]
+    count = "SELECT count(*) FROM face_enrollments WHERE user_id = $1::uuid"
+    assert await owner_conn.fetchval(count, uid) == 1
+    r = await client.post(f"{API}/auth/consent/withdraw", headers=world.headers["emp1"])
+    assert r.status_code in (200, 204), r.text
+    assert await owner_conn.fetchval(count, uid) == 0
+    audit = (
+        await client.get(f"{API}/audit?action=consent.withdraw", headers=world.owner_headers)
+    ).json()["items"]
+    assert audit[0]["after"] == {"face_deleted": True}
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+async def test_passive_liveness_with_the_model_absent(
+    world, client, app, monkeypatch, tmp_path, owner_conn, mode
+):
+    """The real configuration path (env -> FaceConfig -> build_opencv_provider ->
+    load_spoof_detector) with no anti-spoofing model on disk; only the YuNet/SFace engine is fake."""
+    from app.face import providers
+    from tests.face.fakes import FakeEngine
+
+    monkeypatch.setenv("FACE_PASSIVE_LIVENESS", mode)
+    monkeypatch.setenv("FACE_MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(providers, "OpenCVEngine", lambda models_dir, cfg: FakeEngine())
+    app.state.face_provider = None
+    app.state.face_config = None
+    r = await verify_face(client, world, "emp1")
+    if mode == "on":  # fails closed: no face check passes without the model
+        assert r.status_code == 503 and err(r) == "face_unavailable"
+        assert (
+            await owner_conn.fetchval(
+                "SELECT count(*) FROM attendance_events WHERE type='face_verified'"
+            )
+            == 0
+        )
+        return
+    assert r.status_code == 200, r.text
+    payload = await owner_conn.fetchval(
+        "SELECT payload FROM attendance_events WHERE type='face_verified'"
+    )
+    assert '"passive_liveness": "off"' in payload
+    assert (await client.delete(f"{API}/face/me", headers=world.headers["emp1"])).status_code == 204
+    await enroll(client, world, "emp1")
+    audit = (
+        await client.get(f"{API}/audit?action=face.enroll", headers=world.owner_headers)
+    ).json()["items"]
+    assert audit[0]["after"]["passive_liveness"] == "off"
+
+
+async def test_frames_must_be_small_jpeg_or_png(world, client):
+    import cv2
+    import numpy as np
+
+    h = world.headers["emp1"]
+    ch = (await client.get(f"{API}/face/challenge", headers=h)).json()
+    big = cv2.imencode(".jpg", np.zeros((8, 4000, 3), np.uint8))[1].tobytes()
+    for bad in (b"GIF89a" + bytes(40), big):
+        r = await client.post(
+            f"{API}/face/verify",
+            data={"challenge_token": ch["token"]},
+            files=files(bad, bad),
+            headers=h,
+        )
+        assert r.status_code == 422 and err(r) == "bad_image", r.text

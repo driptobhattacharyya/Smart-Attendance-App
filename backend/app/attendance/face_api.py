@@ -26,6 +26,7 @@ from ..auth.deps import Ctx
 from ..core.errors import AppError, conflict, error_body, not_found
 from ..core.security import utcnow
 from ..face import (
+    Challenge,
     ChallengeError,
     FaceConfig,
     FaceError,
@@ -35,6 +36,7 @@ from ..face import (
     sign_challenge,
     verify_challenge_token,
 )
+from ..face.engine import check_frame
 from ..people.models import User
 from ..places.models import Office
 from ..rbac.permissions import PEOPLE_MANAGE, PEOPLE_VIEW_TEAM
@@ -84,6 +86,11 @@ async def get_provider(ctx: Ctx):
     return provider
 
 
+def passive_state(provider) -> str:
+    """Recorded with every verification and enrolment: "off" means no anti-spoofing model ran."""
+    return "on" if getattr(provider, "passive_enabled", False) else "off"
+
+
 async def _run(fn, *args):
     def call():
         with _PROVIDER_LOCK:
@@ -112,6 +119,10 @@ async def read_frames(
             raise AppError(413, "frame_too_large", "A frame is too large")
         if not data:
             raise AppError(422, "empty_frame", "A frame is empty")
+        try:
+            check_frame(data, cfg)
+        except FaceError as exc:
+            raise AppError(422, "bad_image", str(exc), {"max_side": cfg.max_input_side}) from exc
         frames.append(data)
     return frames
 
@@ -132,11 +143,44 @@ async def new_signed_challenge(ctx: Ctx) -> dict[str, Any]:
     }
 
 
+def _check_token(ctx: Ctx, token: str) -> Challenge:
+    try:
+        return verify_challenge_token(token, challenge_key(ctx.settings), subject=str(ctx.user_id))
+    except ChallengeError as exc:
+        code = "challenge_expired" if exc.reason == "expired" else "invalid_challenge"
+        raise AppError(
+            400, code, "The face challenge is not valid", {"reason": exc.reason}
+        ) from exc
+
+
+async def _consume(ctx: Ctx, challenge: Challenge) -> None:
+    """Single use: recorded before the frames are evaluated, pass or fail."""
+    expires = datetime.fromtimestamp(challenge.issued_at + challenge.expires_in, UTC)
+    consumed = (
+        await ctx.db.execute(
+            insert(FaceChallengeUsed)
+            .values(
+                org_id=ctx.org_id,
+                challenge_id=challenge.id,
+                user_id=ctx.user_id,
+                expires_at=expires,
+            )
+            .on_conflict_do_nothing()
+            .returning(FaceChallengeUsed.challenge_id)
+        )
+    ).first()
+    if consumed is None:
+        raise conflict("challenge_used", "This face challenge was already used")
+
+
 # ------------------------------------------------------------------------------ enrol
 
 
-async def enroll(ctx: Ctx, files: list[UploadFile]) -> dict[str, Any]:
+async def enroll(ctx: Ctx, token: str, files: list[UploadFile]) -> dict[str, Any] | JSONResponse:
+    """Runs the same challenge and liveness checks as ``verify``, minus the match. A rejection is
+    returned (422), not raised, so the consumed challenge and the audit row commit."""
     cfg = face_config(ctx)
+    challenge = _check_token(ctx, token)
     await lock_user(ctx.db, ctx.org_id, ctx.user_id)
     if await get_enrollment(ctx.db, ctx.user_id) is not None:
         raise conflict(
@@ -145,10 +189,27 @@ async def enroll(ctx: Ctx, files: list[UploadFile]) -> dict[str, Any]:
         )
     frames = await read_frames(files, cfg, low=cfg.enroll_min_frames, high=cfg.enroll_max_frames)
     provider = await get_provider(ctx)
+    await _consume(ctx, challenge)
     try:
-        enrolled = await _run(provider.enroll, frames)
+        enrolled = await _run(provider.enroll, frames, challenge)
     except FaceError as exc:
-        raise AppError(422, "face_rejected", str(exc)) from exc
+        await ctx.audit(
+            "face.enroll_failed",
+            "user",
+            ctx.user_id,
+            after={"reason": exc.reason, "action": challenge.action},
+        )
+        return JSONResponse(
+            error_body("face_rejected", str(exc), {"reason": exc.reason}), status_code=422
+        )
+    # Any earlier enrolment of this person, by anyone: makes a replacement visible in the audit.
+    reenrolment = (
+        await ctx.db.execute(
+            select(AuditLog.id)
+            .where(AuditLog.action == "face.enroll", AuditLog.target_id == str(ctx.user_id))
+            .limit(1)
+        )
+    ).first() is not None
     row = FaceEnrollment(
         id=uuid.uuid4(),
         org_id=ctx.org_id,
@@ -167,7 +228,14 @@ async def enroll(ctx: Ctx, files: list[UploadFile]) -> dict[str, Any]:
         "face.enroll",
         "user",
         ctx.user_id,
-        after={"provider": row.provider, "model": row.model, "frames_used": row.frames_used},
+        after={
+            "provider": row.provider,
+            "model": row.model,
+            "frames_used": row.frames_used,
+            "passive_liveness": passive_state(provider),
+            "action": challenge.action,
+            "reenrolment": reenrolment,
+        },
     )
     return face_status_body(row)
 
@@ -206,15 +274,7 @@ async def verify(ctx: Ctx, token: str, files: list[UploadFile]) -> JSONResponse:
     challenge and is audited), so it is a returned 403, not a raised error."""
     cfg = face_config(ctx)
     now = utcnow()
-    try:
-        challenge = verify_challenge_token(
-            token, challenge_key(ctx.settings), subject=str(ctx.user_id)
-        )
-    except ChallengeError as exc:
-        code = "challenge_expired" if exc.reason == "expired" else "invalid_challenge"
-        raise AppError(
-            400, code, "The face challenge is not valid", {"reason": exc.reason}
-        ) from exc
+    challenge = _check_token(ctx, token)
 
     await lock_user(ctx.db, ctx.org_id, ctx.user_id)
     row = await get_enrollment(ctx.db, ctx.user_id)
@@ -228,23 +288,7 @@ async def verify(ctx: Ctx, token: str, files: list[UploadFile]) -> JSONResponse:
             headers={"Retry-After": str(int(FAILED_WINDOW.total_seconds()))},
         )
     frames = await read_frames(files, cfg, low=1, high=cfg.max_frames)
-
-    expires = datetime.fromtimestamp(challenge.issued_at + challenge.expires_in, UTC)
-    consumed = (
-        await ctx.db.execute(
-            insert(FaceChallengeUsed)
-            .values(
-                org_id=ctx.org_id,
-                challenge_id=challenge.id,
-                user_id=ctx.user_id,
-                expires_at=expires,
-            )
-            .on_conflict_do_nothing()
-            .returning(FaceChallengeUsed.challenge_id)
-        )
-    ).first()
-    if consumed is None:
-        raise conflict("challenge_used", "This face challenge was already used")
+    await _consume(ctx, challenge)
 
     provider = await get_provider(ctx)
     enrolled = decrypt_enrollment(ctx.settings, row)
@@ -280,6 +324,7 @@ async def verify(ctx: Ctx, token: str, files: list[UploadFile]) -> JSONResponse:
             "liveness_score": round(result.liveness_score, 4),
             "action": challenge.action,
             "challenge_id": challenge.id,
+            "passive_liveness": passive_state(provider),
         },
         actor_user_id=ctx.user_id,
     )

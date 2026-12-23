@@ -17,6 +17,7 @@ only embeddings and scores are kept.
 |---|---|---|
 | challenge age | `challenge_expired` | `issued_at + expires_in` |
 | frame count/size | `bad_frame_count`, `frame_too_large` | 2-6 frames, 4 MB each |
+| format/dimensions | `bad_image` | JPEG or PNG by signature only; width and height read from the header (`engine.image_size`, no decoding) must be 1..1280 px (`max_input_side`; the app sends at most 640). The API refuses with `422 bad_image` before any lock or model work |
 | quality | `no_face`, `multiple_faces`, `face_too_small`, `too_dark`, `too_bright`, `too_blurry` | YuNet; face >= 80 px, mean gray 45-220, Laplacian variance >= 40 on a 112x112 crop |
 | replayed still | `static_frames` | mean abs pixel diff < 0.5 on 64x64 thumbnails |
 | same person | `identity_changed` | min pairwise SFace cosine >= 0.5 |
@@ -50,8 +51,14 @@ over 3 classes, class 1 = real, averaged over both models. Run through `cv2.dnn`
 dependency) instead of onnxruntime to keep the Lambda image small.
 
 `FACE_PASSIVE_LIVENESS=auto|on|off`: `auto` enables iff both model files exist in
-`FACE_MODELS_DIR`; `on` raises `SpoofModelMissingError` at startup if missing (call
-`build_opencv_provider()` at boot); `off` disables.
+`FACE_MODELS_DIR`; `on` raises `SpoofModelMissingError` when the provider is built if they are
+missing (the API builds it on the first face request and answers `503 face_unavailable` to every
+face request until the files exist: fails closed); `off` disables. Outside development
+`assert_production_ready` refuses `auto` (and an unset value) at startup, so production is always an
+explicit `on` or `off`. No build ships the model today (`scripts/download_models.sh` has
+placeholder checksums and needs `FACE_ANTISPOOF=1`). With `off`, every `face_verified` event
+payload and every `face.enroll` audit row carries `"passive_liveness": "off"` (`"on"` when the
+model ran), so an administrator can see which checks ran.
 
 **Unverified:** the models were not available when this was written. Preprocessing and
 postprocessing are from memory of the original repo; cv2.dnn compatibility of the ONNX export, the

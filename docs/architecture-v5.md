@@ -227,7 +227,9 @@ decides and records it:
   rate-limit ledger: logins, signups, pairing, API key failures) older than one day; every limit
   window is at most an hour, and `login_window_minutes` is capped at 1440 for that reason.
 - Export of own data and deletion of a departed employee's biometric data (`face` removal on
-  disable) are required.
+  disable) are required. Withdrawing consent also deletes the face enrolment. What survives a
+  deletion: the match and liveness scores in past `face_verified` events and in `face.*` audit
+  rows (numbers, no template), and copies in database backups until they expire.
 
 ## 10. API conventions
 

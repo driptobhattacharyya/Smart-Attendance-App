@@ -4,7 +4,13 @@ from __future__ import annotations
 
 
 class FaceError(Exception):
-    """A user-facing problem with the submitted photo (no face, several faces...)."""
+    """A user-facing problem with the submitted photo (no face, several faces...). ``reason`` is
+    a check code and ``checks`` its numbers (never an image or embedding) when known."""
+
+    def __init__(self, message: str = "", *, reason: str = "face_rejected", checks=None):
+        super().__init__(message)
+        self.reason = reason
+        self.checks = checks or {}
 
 
 class FaceUnavailableError(Exception):

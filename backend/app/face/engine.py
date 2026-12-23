@@ -22,6 +22,44 @@ RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"
 MODEL_ID = "sface_2021dec"
 
 
+_PNG = b"\x89PNG\r\n\x1a\n"
+# JPEG start-of-frame markers (baseline, progressive, lossless...); C4, C8 and CC are not frames.
+_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+
+
+def image_size(data: bytes) -> tuple[int, int]:
+    """(width, height) declared by a JPEG or PNG header, read without decoding the image.
+    Anything else raises FaceError, so no other codec ever sees client bytes."""
+    if data[:8] == _PNG and data[12:16] == b"IHDR" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 <= len(data) and data[i] == 0xFF:
+            marker = data[i + 1]
+            if marker == 0xFF:  # fill byte
+                i += 1
+                continue
+            if marker == 0x01 or 0xD0 <= marker <= 0xD7:  # markers without a length
+                i += 2
+                continue
+            if marker in _SOF:
+                h = int.from_bytes(data[i + 5 : i + 7], "big")
+                return int.from_bytes(data[i + 7 : i + 9], "big"), h
+            length = int.from_bytes(data[i + 2 : i + 4], "big")
+            if marker in (0xD9, 0xDA) or length < 2:  # end of image or scan data before a frame
+                break
+            i += 2 + length
+    raise FaceError("Could not read the image. Please send a JPEG or PNG photo.")
+
+
+def check_frame(data: bytes, cfg: FaceConfig) -> None:
+    """Refuse non-JPEG/PNG bytes and declared sizes above ``cfg.max_input_side`` (decompression
+    bombs) before ``cv2.imdecode`` allocates anything."""
+    w, h = image_size(data)
+    if not (0 < w <= cfg.max_input_side and 0 < h <= cfg.max_input_side):
+        raise FaceError(f"The photo is too large. Send at most {cfg.max_input_side} pixels a side.")
+
+
 class FaceEngine(Protocol):
     model_id: str
 
@@ -62,6 +100,7 @@ class OpenCVEngine:
         self._lock = threading.Lock()  # OpenCV DNN / cascade objects are not thread-safe
 
     def decode(self, data: bytes) -> np.ndarray:
+        check_frame(data, self._cfg)
         img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             raise FaceError("Could not read the image. Please send a JPEG or PNG frame.")

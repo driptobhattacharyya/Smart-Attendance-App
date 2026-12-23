@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select, update
 
+from ..attendance.face_store import delete_enrollment
 from ..attendance.lifecycle import end_open_session
 from ..core.config import Settings
 from ..core.errors import conflict
@@ -91,7 +92,11 @@ async def withdraw_consent(ctx: Ctx) -> None:
     if result.rowcount:
         # Tracking stops straight away: the user is checked out by the system.
         await end_open_session(ctx.db, ctx.org_id, ctx.user_id, reason="consent_withdrawn")
-        await ctx.audit("consent.withdraw", "user", ctx.user_id)
+        # The face template was taken on this consent, so it goes with it (architecture s. 9).
+        face_deleted = await delete_enrollment(ctx.db, ctx.user_id)
+        await ctx.audit(
+            "consent.withdraw", "user", ctx.user_id, after={"face_deleted": face_deleted}
+        )
 
 
 async def has_active_consent(ctx: Ctx) -> bool:

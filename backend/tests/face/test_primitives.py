@@ -197,3 +197,32 @@ def test_minifasnet_crop_geometry_and_softmax():
     assert patch.shape == (80, 80, 3)
     p = softmax(np.array([1.0, 3.0, 0.5]))
     assert p.sum() == pytest.approx(1.0) and p.argmax() == 1
+
+
+# ---------------------------------------------------------------- image header gate
+
+
+def test_image_size_reads_jpeg_and_png_headers_without_decoding():
+    import cv2
+
+    from app.face import FaceError
+    from app.face.engine import check_frame, image_size
+
+    img = np.zeros((48, 64, 3), np.uint8)
+    for ext in (".jpg", ".png"):
+        data = cv2.imencode(ext, img)[1].tobytes()
+        assert image_size(data) == (64, 48)
+        check_frame(data, FaceConfig())
+    progressive = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])[1].tobytes()
+    assert image_size(progressive) == (64, 48)
+    # a header declaring 20000 x 20000 pixels is refused before anything is decoded
+    bomb = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + (20000).to_bytes(4, "big") * 2
+    with pytest.raises(FaceError):
+        check_frame(bomb, FaceConfig())
+    wide = cv2.imencode(".jpg", np.zeros((10, 1300, 3), np.uint8))[1].tobytes()
+    with pytest.raises(FaceError):
+        check_frame(wide, FaceConfig())
+    webp = cv2.imencode(".webp", img)[1].tobytes()
+    for bad in (webp, b"GIF89a" + bytes(20), b"", b"\xff\xd8\xff", b"BM" + bytes(60)):
+        with pytest.raises(FaceError):
+            check_frame(bad, FaceConfig())

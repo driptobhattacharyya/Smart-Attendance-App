@@ -56,6 +56,13 @@ Parameters:
     Type: String
     NoEcho: true
     Description: SMTP password
+  FacePassiveLiveness:
+    Type: String
+    AllowedValues: ["on", "off"]
+    Description: >-
+      Passive face anti-spoofing (docs/deploy.md section 3a). on = the MiniFASNet model must be in the
+      image, otherwise every face check answers 503 (no current image has it). off = no anti-spoofing;
+      a video on a screen can pass, and every verification records passive_liveness=off.
   AllowSignup:
     Type: String
     Default: "true"
@@ -104,6 +111,7 @@ Resources:
           SMTP_USERNAME: !Ref SmtpUsername
           SMTP_PASSWORD: !Ref SmtpPassword
           ALLOW_SIGNUP: !Ref AllowSignup
+          FACE_PASSIVE_LIVENESS: !Ref FacePassiveLiveness
       FunctionUrlConfig:
         AuthType: NONE # protected by the X-Origin-Auth shared secret inside the app
         InvokeMode: BUFFERED

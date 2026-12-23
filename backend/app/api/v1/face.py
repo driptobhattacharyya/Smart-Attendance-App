@@ -34,8 +34,12 @@ async def face_status(ctx: FaceUser):
 
 
 @router.post("/face/enroll", status_code=201)
-async def enroll(ctx: FaceUser, frames: Annotated[list[UploadFile], File()]):
-    return await face_api.enroll(ctx, frames)
+async def enroll(
+    ctx: FaceUser,
+    challenge_token: Annotated[str, Form(max_length=2000)],
+    frames: Annotated[list[UploadFile], File()],
+):
+    return await face_api.enroll(ctx, challenge_token, frames)
 
 
 @router.post("/face/verify")
