@@ -182,10 +182,14 @@ async def test_deep_nesting_is_a_4xx_not_a_500(org, client):
     ok = "[" * 50 + "]" * 50
     r = await client.patch(f"{API}/org", content=ok, headers=h)
     assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
-    deep = "[" * 1500 + "]" * 1500
+    # Past the parser's limit. FastAPI parses a JSON body first and answers 400 itself; any other
+    # content type is only parsed by the NUL check, which answers 422.
+    deep = "[" * 20_000 + "]" * 20_000
     r = await client.patch(f"{API}/org", content=deep, headers=h)
-    assert 400 <= r.status_code < 500, r.text
-    assert r.json()["error"]["code"] == "validation_error"
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request", r.text
+    r = await client.patch(f"{API}/org", content=deep, headers={**h, "content-type": "text/plain"})
+    assert r.status_code == 422, r.text
+    assert [e["type"] for e in r.json()["error"]["details"]["errors"]] == ["too_deep"]
     deep_ok = (
         '{"settings": {"a": ' + "[" * 300 + "]" * 300 + "}}"
     )  # walks fine, 400 invalid_setting
