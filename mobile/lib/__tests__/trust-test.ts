@@ -47,6 +47,15 @@ describe("device evidence", () => {
       buildDeviceEvidence({ platform: "android", appVersion: "1.2.3", rooted: true, integrityToken: "tok" })
     ).toEqual({ platform: "android", app_version: "1.2.3", rooted: true, integrity_token: "tok" });
   });
+
+  it("sends the nonce the token was requested with, and no nonce without a token", () => {
+    expect(
+      buildDeviceEvidence({ platform: "android", appVersion: "1", rooted: false, integrityToken: "tok", integrityNonce: "n1" })
+    ).toMatchObject({ integrity_token: "tok", integrity_nonce: "n1" });
+    expect(
+      buildDeviceEvidence({ platform: "android", appVersion: "1", rooted: false, integrityNonce: "n1" })
+    ).not.toHaveProperty("integrity_nonce");
+  });
 });
 
 describe("request bodies carry the trust payload", () => {
@@ -59,13 +68,19 @@ describe("request bodies carry the trust payload", () => {
   it("check-in", () => {
     const body = buildCheckInBody({ trust, beacons });
     expect(body.mode).toBe("onsite");
-    expect(body.location.mock).toBe(true);
+    expect(body.location?.mock).toBe(true);
     expect(body.device).toMatchObject({ rooted: true, integrity_token: "tok" });
     expect(body.beacons).toEqual(beacons);
   });
 
   it("remote check-in sends no beacons", () => {
     expect(buildCheckInBody({ trust, beacons, mode: "remote" })).toMatchObject({ mode: "remote", beacons: [] });
+  });
+
+  it("remote check-in without a location fix sends no location", () => {
+    const body = buildCheckInBody({ trust: { device: trust.device }, beacons, mode: "remote" });
+    expect(body).not.toHaveProperty("location");
+    expect(body).toMatchObject({ mode: "remote", device: { rooted: true } });
   });
 
   it("heartbeat", () => {

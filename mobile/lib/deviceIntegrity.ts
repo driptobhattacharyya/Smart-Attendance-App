@@ -13,8 +13,6 @@ import JailMonkey from "jail-monkey";
 import { Platform } from "react-native";
 import { buildDeviceEvidence, DeviceEvidence } from "./trust";
 
-const INTEGRITY_TOKEN_TTL_MS = 10 * 60 * 1000;
-
 export const appVersion = (): string => Constants.expoConfig?.version ?? "0.0.0";
 
 export function cloudProjectNumber(): string | null {
@@ -31,25 +29,21 @@ export function isRooted(): boolean {
 }
 
 let prepared = false;
-let cached: { token: string; at: number } | null = null;
 
 /**
  * A Play Integrity token bound to `nonce` (a server-issued value, used as the request hash).
- * Tokens are slow and rate limited by Google, so one is reused for 10 minutes.
+ * Never reused: the server accepts each nonce once, so every check-in needs a new token.
  */
 export async function getIntegrityToken(nonce: string | null): Promise<string | null> {
   if (Platform.OS !== "android" || !nonce) return null;
   const project = cloudProjectNumber();
   if (!project) return null;
-  if (cached && Date.now() - cached.at < INTEGRITY_TOKEN_TTL_MS) return cached.token;
   try {
     if (!prepared) {
       await AppIntegrity.prepareIntegrityTokenProviderAsync(project);
       prepared = true;
     }
-    const token = await AppIntegrity.requestIntegrityCheckAsync(nonce);
-    cached = { token, at: Date.now() };
-    return token;
+    return await AppIntegrity.requestIntegrityCheckAsync(nonce);
   } catch (error) {
     console.warn("Play Integrity token unavailable", error);
     return null;
@@ -57,17 +51,18 @@ export async function getIntegrityToken(nonce: string | null): Promise<string | 
 }
 
 /**
- * The `device` evidence. `nonce` is fetched lazily (only when a token is actually needed),
- * so heartbeats within the cache window cost nothing extra.
+ * The `device` evidence. With `getNonce` (check-in only; the server checks integrity nowhere
+ * else) it fetches a fresh server nonce, requests a token for it and sends both.
  */
 export async function collectDeviceEvidence(
   getNonce?: () => Promise<string | null>
 ): Promise<DeviceEvidence> {
   let token: string | null = null;
+  let nonce: string | null = null;
   try {
-    if (cached && Date.now() - cached.at < INTEGRITY_TOKEN_TTL_MS) token = cached.token;
-    else if (getNonce && Platform.OS === "android" && cloudProjectNumber()) {
-      token = await getIntegrityToken(await getNonce());
+    if (getNonce && Platform.OS === "android" && cloudProjectNumber()) {
+      nonce = await getNonce();
+      token = await getIntegrityToken(nonce);
     }
   } catch {
     token = null;
@@ -77,5 +72,6 @@ export async function collectDeviceEvidence(
     appVersion: appVersion(),
     rooted: isRooted(),
     integrityToken: token,
+    integrityNonce: nonce,
   });
 }

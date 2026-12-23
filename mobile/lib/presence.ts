@@ -48,7 +48,7 @@ export function shouldSendHeartbeat(now: number, last: number, intervalSeconds: 
  * integrity) plus beacon readings. The Idempotency-Key is created per attempt and reused by the
  * HTTP client when it retries after a network error or 5xx.
  */
-export async function sendHeartbeat(position: PositionLike, beacons: BeaconReading[]): Promise<HeartbeatResponse> {
+export async function sendHeartbeat(position: PositionLike | null, beacons: BeaconReading[]): Promise<HeartbeatResponse> {
   const trust = await collectTrust(position);
   const response = await postHeartbeat(buildHeartbeatBody({ trust, beacons }), newIdempotencyKey());
   lastHeartbeatAt = Date.now();
