@@ -105,7 +105,10 @@ class Ctx:
 def client_ip(request: Request) -> str | None:
     """The caller's address. Behind the Cloudflare proxy the socket peer is the proxy, so the
     proxy's ``CF-Connecting-IP`` is used, but only on a request that passed origin auth (the
-    middleware sets the flag); a direct caller can write any header it likes."""
+    middleware sets the flag); a direct caller can write any header it likes.
+    Without it the fallback is the socket peer, which in the Lambda image (uvicorn with
+    ``--forwarded-allow-ips "*"``) is the leftmost ``X-Forwarded-For`` entry and so
+    caller-chosen; only mandatory origin auth makes that moot."""
     if request.scope.get("state", {}).get(ORIGIN_VERIFIED):
         try:
             return str(ipaddress.ip_address(request.headers.get("cf-connecting-ip", "").strip()))

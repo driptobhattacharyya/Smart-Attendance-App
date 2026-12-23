@@ -52,14 +52,21 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
   its organization with the system session (the same pattern desk devices use), then opens the
   normal tenant session. A revoked, expired or unknown key is a 401 `invalid_api_key`; a suspended
   organization is the same 403 as for users.
-- Guessing limit: this is a per-address limit on failures, not a per-key limit. After 20 failed key
-  lookups from one client address in 15 minutes, that address gets `429 rate_limited` with
-  `Retry-After: 900` on every key request, valid keys included, until the window passes. Failures
-  are counted in `auth_attempts` (Postgres) and purged by the daily retention job after a day;
-  refused requests are not counted. A valid key from another address is unaffected. Two callers
-  behind the same address (one office NAT) share the count: one that keeps sending a revoked key
-  can lock the other out for up to 15 minutes. The address is `CF-Connecting-IP`, trusted only on
-  requests that carry a valid `X-Origin-Auth`.
+- Guessing limit: this is a per-address limit on failures, not a per-key limit. A valid key always
+  works, whatever the failure count of the address it comes from (so a customer's integration
+  cannot be locked out by another sender behind the same office NAT or shared integration
+  platform, or by its own old process retrying a revoked key). After 20 failed key lookups
+  (unknown, revoked, expired or malformed token) from one client address in 15 minutes, a request
+  with an invalid key from that address gets `429 rate_limited` with `Retry-After` set to the
+  seconds until the address's oldest counted failure leaves the window, and is not recorded.
+  Below the limit it gets the usual 401 and is recorded. Refused requests are not counted, so the
+  table holds at most 20 rows per address per window. IPv4 counts per address; IPv6 per /64
+  network, so rotating addresses inside one network does not help. Failures are counted in
+  `auth_attempts` (Postgres) and purged by the daily retention job after a day. Counting and
+  recording are separate statements, so parallel requests can overshoot the limit slightly. Tokens
+  carry 256 bits of randomness; the limit bounds the work and ledger writes an abusive sender can
+  cause, it is not what keeps tokens safe. A valid key costs no extra query. The address is
+  `CF-Connecting-IP`, trusted only on requests that carry a valid `X-Origin-Auth`.
 - The request context for a key has `principal.kind == "api_key"`, `principal.user_id` set to the
   key's id, and the key's own permission list. Audit rows written under a key carry
   `actor_kind = 'api_key'` (the check constraint on `audit_log.actor_kind` is widened) and the key

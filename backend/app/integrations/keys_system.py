@@ -7,6 +7,8 @@ that second read.
 
 from __future__ import annotations
 
+import ipaddress
+import math
 import uuid
 from datetime import timedelta
 
@@ -32,23 +34,42 @@ def invalid_api_key() -> AppError:
     return unauthorized("Invalid API key", "invalid_api_key")
 
 
+def address_bucket(ip: str | None) -> str:
+    """Ledger key for a client address: IPv4 per address, IPv6 per /64 (one subscriber can rotate
+    through the whole /64). Anything unparsable is limited as the literal string. Truncated here
+    to the ledger's key length so the count and the record always use the same key."""
+    try:
+        a = ipaddress.ip_address(ip or "")
+        if isinstance(a, ipaddress.IPv6Address):
+            a = a.ipv4_mapped or ipaddress.ip_network(f"{a}/64", strict=False)
+        bucket = str(a)
+    except ValueError:
+        bucket = ip or "unknown"
+    return f"ip:{bucket}"[:300]
+
+
 async def resolve_api_key(
     database: Database, token: str, ip: str | None
 ) -> tuple[uuid.UUID, uuid.UUID]:
-    """``(key_id, org_id)`` of a live key, else 401 ``invalid_api_key``.
+    """``(key_id, org_id)`` of a live key, else 401 ``invalid_api_key`` or 429 ``rate_limited``.
 
     The lookup is one indexed equality on the SHA-256 of the token; revoked and expired keys are
     filtered in the same query, so they take the same path as unknown ones. The same statement
-    counts this address's recent failures (``auth_attempts``, the ledger login uses), so the
-    limit costs no extra round trip: at ``MAX_FAILURES`` in ``WINDOW`` the address gets 429 even
-    for a valid key (else a guess that happens to be right would pass). A failure is recorded in
-    its own committed write; a refused request records nothing, so the count stops growing.
-    Another address is untouched. shortcut: an attacker on the same address as a customer (office
-    NAT) can lock that customer's integration out for the window; upgrade: per-key counters.
+    counts and dates this address's recent failures (``auth_attempts``, the ledger login uses),
+    so the limit costs no extra round trip. A valid key always works, whatever the address's
+    count. An invalid key from an address with ``MAX_FAILURES`` in ``WINDOW`` gets 429 and is not
+    recorded, so the table gains at most ``MAX_FAILURES`` rows per address per window; below the
+    limit it gets 401 and is recorded in its own committed write. ``Retry-After`` is when the
+    address's oldest counted failure leaves the window (once it does the count is below the
+    limit); under concurrency a few extra rows can exist, then it is a slight underestimate.
+    The 429 reveals nothing a 401 would not: it depends on the address's history, not on the token.
+    shortcut: the count is read and written in separate statements, so parallel requests from one
+    address can overshoot by the number in flight; upgrade: an advisory lock per address, if
+    that ever matters (tokens carry 256 bits, so extra guesses are harmless).
     """
-    address = f"ip:{ip or 'unknown'}"
+    address = address_bucket(ip)
     recent = (
-        select(func.count().label("n"))
+        select(func.count().label("n"), func.min(AuthAttempt.at).label("oldest"))
         .select_from(AuthAttempt)
         .where(
             AuthAttempt.kind == KIND,
@@ -62,18 +83,13 @@ async def resolve_api_key(
     async with database.system_session() as s:
         row = (
             await s.execute(
-                select(recent.c.n, ApiKey.id, ApiKey.org_id, ApiKey.last_used_at).select_from(
+                select(
+                    recent.c.n, recent.c.oldest, ApiKey.id, ApiKey.org_id, ApiKey.last_used_at
+                ).select_from(
                     recent.outerjoin(ApiKey, and_(ApiKey.token_hash == token_hash, live_key()))
                 )
             )
         ).one()
-        if row.n >= MAX_FAILURES:
-            raise AppError(
-                429,
-                "rate_limited",
-                "Too many failed API key attempts. Try again later.",
-                headers={"Retry-After": str(int(WINDOW.total_seconds()))},
-            )
         if row.id is not None:
             cutoff = utcnow() - TOUCH_INTERVAL
             if row.last_used_at is None or row.last_used_at < cutoff:
@@ -89,6 +105,14 @@ async def resolve_api_key(
                     .values(last_used_at=utcnow())
                 )
             return row.id, row.org_id
+        if row.n >= MAX_FAILURES:
+            wait = row.oldest + WINDOW - utcnow()
+            raise AppError(
+                429,
+                "rate_limited",
+                "Too many failed API key attempts. Try again later.",
+                headers={"Retry-After": str(max(1, math.ceil(wait.total_seconds())))},
+            )
         await ratelimit.record(s, KIND, address)
         await s.commit()  # the failure must persist even though we raise
     raise invalid_api_key()

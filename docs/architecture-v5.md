@@ -220,7 +220,9 @@ decides and records it:
 - Retention job (`POST /internal/jobs/retention`): deletes `presence_samples` older than
   `settings.presence_retention_days` (90) and strips coordinates from events' payloads older than
   that (the only permitted event update, done by `attendify_system` with the trigger allowing a
-  payload-only change when `app.retention_job = on`).
+  payload-only change when `app.retention_job = on`). It also deletes `auth_attempts` rows (the
+  rate-limit ledger: logins, signups, pairing, API key failures) older than one day; every limit
+  window is at most an hour, and `login_window_minutes` is capped at 1440 for that reason.
 - Export of own data and deletion of a departed employee's biometric data (`face` removal on
   disable) are required.
 

@@ -59,7 +59,7 @@ class Settings(BaseSettings):
 
     # --- rate limiting (Postgres backed, see auth/ratelimit.py) ----------------------------
     login_max_failures: int = Field(default=10, ge=1)
-    login_window_minutes: int = Field(default=15, ge=1)
+    login_window_minutes: int = Field(default=15, ge=1, le=1440)  # the ledger purge keeps a day
     forgot_max_requests: int = Field(default=5, ge=1)
     signup_max_per_hour: int = Field(default=10, ge=1)
     pair_max_failures: int = Field(default=10, ge=1)
