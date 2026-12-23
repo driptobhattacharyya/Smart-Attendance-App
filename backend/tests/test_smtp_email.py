@@ -103,7 +103,8 @@ async def test_smtp_failure_logs_domain_and_class_only(monkeypatch, caplog):
     assert "secret-token-123" not in caplog.text and "a@b.test" not in caplog.text
 
 
-def test_production_refuses_console_backend():
+def test_production_refuses_console_backend(monkeypatch):
+    monkeypatch.setenv("FACE_PASSIVE_LIVENESS", "off")  # also required in production
     prod = {
         "environment": "production",
         "jwt_secret": "x" * 32,
