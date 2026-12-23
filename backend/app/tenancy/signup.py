@@ -18,7 +18,7 @@ from ..core.config import Settings
 from ..core.db import Database
 from ..core.errors import AppError, conflict
 from ..core.security import PasswordHasher, utcnow
-from ..people.models import User
+from ..people.models import EmploymentPeriod, User
 from ..rbac.service import seed_builtin_roles
 from .models import Organization
 from .schemas import SignupIn
@@ -93,6 +93,7 @@ async def signup_org(
             )
             s.add(owner)
             await s.flush()
+            s.add(EmploymentPeriod(org_id=org.id, user_id=owner.id))
             s.add(
                 AttendancePolicy(
                     org_id=org.id,

@@ -15,6 +15,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import delete, select, text
+from sqlalchemy.orm import selectinload
 
 from ..attendance.lifecycle import expire_if_needed
 from ..attendance.models import AttendanceEvent, FaceChallengeUsed, PresenceSample
@@ -173,7 +174,7 @@ async def recompute(
         async with database.tenant_session(oid) as db:
             policies = await policies_for_org(db)
             offices = {o.id: o for o in (await db.execute(select(Office))).scalars()}
-            stmt = select(User)
+            stmt = select(User).options(selectinload(User.employment_periods))
             if user_id:
                 stmt = stmt.where(User.id == user_id)
             active = set(

@@ -170,9 +170,9 @@ table goes through `tenant_table_statements` in its migration. One Alembic migra
 - A person has a row for every day from the day they were created through the day they were
   disabled (inclusive, in their office's timezone) and none outside that, unless one is stored
   from their events. Someone disabled and later re-enabled has no row on the days strictly
-  between the disable day and the re-enable day (`users.disabled_at` is kept, `reenabled_at` is
-  set); only the latest such gap is remembered, so disabling the same person twice inside one
-  unlocked period loses the earlier gap. The lock move, the recompute job and every report
+  between the disable day and the re-enable day, for every such gap: each person has employment
+  periods (`employment_periods`, migration 0008), and disabling closes the open one and
+  re-enabling opens a new one, in the same transaction as the status change. The lock move, the recompute job and every report
   (timesheet, CSV, day detail, my days) apply this one rule, so a day reads the same immediately
   before and after it is locked. The timesheet lists every active person plus anyone else with a
   row in the range (a disabled person included), exactly the people the CSV has rows for.

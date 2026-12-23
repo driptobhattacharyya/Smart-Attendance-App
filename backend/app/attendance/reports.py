@@ -15,13 +15,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Date, and_, cast, exists, func, or_, select
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, selectinload
 
 from ..auth.deps import Ctx
 from ..core.errors import AppError, bad_request, forbidden, not_found
 from ..core.pagination import keyset_page
 from ..core.security import utcnow
-from ..people.models import User
+from ..people.models import EmploymentPeriod, User
 from ..places.models import DeskDevice, Office
 from ..rbac.permissions import (
     ATTENDANCE_VIEW_ORG,
@@ -65,7 +65,8 @@ def scope_filter(ctx: Ctx):
 
 
 def scoped_users(ctx: Ctx, *, active_only: bool = True):
-    stmt = select(User)
+    # with the employment periods ``has_day_row`` reads
+    stmt = select(User).options(selectinload(User.employment_periods))
     scope = scope_filter(ctx)
     if scope is not None:
         stmt = stmt.where(User.id.in_(scope))
@@ -473,6 +474,7 @@ async def _events_out(ctx: Ctx, events: list[AttendanceEvent]) -> list[EventOut]
 
 async def day_detail(ctx: Ctx, user_id: uuid.UUID, day: date) -> dict[str, Any]:
     user = await _visible_user(ctx, user_id)
+    await ctx.db.refresh(user, ["employment_periods"])  # for has_day_row
     office = (
         (
             await ctx.db.execute(select(Office).where(Office.id == user.office_id))
@@ -645,15 +647,26 @@ def missing_days(
 
 def in_range(start: date, end: date):
     """Who the timesheet lists: active people, and anyone else with a row in [start, end] --
-    stored, or under ``has_day_row`` (a disabled person between creation and disabling, in their
-    office's timezone). The CSV has exactly these people's rows."""
-    tz = func.coalesce(
-        select(Office.timezone).where(Office.id == User.office_id).scalar_subquery(), "UTC"
-    )
+    stored, or under ``has_day_row`` (a disabled person between creation and disabling, outside
+    every earlier disabled gap, in their office's timezone). The CSV has exactly these people's
+    rows."""
+    # correlated to the outer ``users`` also from inside the employment-period subqueries
+    office_tz = select(Office.timezone).where(Office.id == User.office_id).correlate_except(Office)
+    tz = func.coalesce(office_tz.scalar_subquery(), "UTC")
 
     def local(col):
         return cast(func.timezone(tz, col), Date)
 
+    period, later = aliased(EmploymentPeriod), aliased(EmploymentPeriod)
+    next_start = (
+        select(func.min(later.started_at))
+        .where(later.user_id == period.user_id, later.started_at > period.started_at)
+        .scalar_subquery()
+    )
+    # the whole range falls between the end of one period and the start of the next
+    in_one_gap = exists().where(
+        period.user_id == User.id, local(period.ended_at) < start, local(next_start) > end
+    )
     return or_(
         User.status == "active",
         exists().where(AttendanceDay.user_id == User.id, AttendanceDay.day.between(start, end)),
@@ -662,6 +675,7 @@ def in_range(start: date, end: date):
             User.disabled_at.is_not(None),
             local(User.created_at) <= end,
             local(User.disabled_at) >= start,
+            ~in_one_gap,
         ),
     )
 

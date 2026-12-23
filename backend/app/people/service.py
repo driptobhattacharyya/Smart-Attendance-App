@@ -31,7 +31,7 @@ from ..rbac.permissions import (
 from ..rbac.scope import is_in_team, team_user_ids
 from ..tenancy.models import Organization, Role
 from ..tenancy.service import assert_seat_available
-from .models import Department, User
+from .models import Department, EmploymentPeriod, User
 from .schemas import MeOut, OfficeBrief, OrgBrief, UserCreate, UserUpdate
 
 
@@ -289,6 +289,7 @@ async def create_user(
         await ctx.db.flush()
     except IntegrityError as exc:
         raise _integrity_conflict(exc) from exc
+    ctx.db.add(EmploymentPeriod(org_id=ctx.org_id, user_id=user.id))  # from now(), as created_at
     if not password and send_invite:
         await issue_invite(ctx, user)
     await ctx.audit("people.create", "user", user.id, after=snapshot(user))
@@ -387,7 +388,11 @@ async def disable_user(ctx: Ctx, user_id: uuid.UUID) -> User:
     before = snapshot(user)
     user.status = "disabled"
     user.disabled_at = utcnow()
-    user.reenabled_at = None
+    await ctx.db.execute(
+        update(EmploymentPeriod)
+        .where(EmploymentPeriod.user_id == user.id, EmploymentPeriod.ended_at.is_(None))
+        .values(ended_at=user.disabled_at)
+    )
     revoked = await revoke_user_sessions(ctx.db, user.id)
     # Biometric data of someone who left is deleted; an open session is closed.
     face_deleted = await delete_enrollment(ctx.db, user.id)
@@ -428,8 +433,8 @@ async def enable_user(ctx: Ctx, user_id: uuid.UUID, *, send_invite: bool = True)
     await assert_seat_available(ctx.db, ctx.org)
     before = snapshot(user)
     user.status = "active" if user.password_hash else "invited"
-    # disabled_at stays: the days between it and reenabled_at have no attendance rows
-    user.reenabled_at = utcnow()
+    # a new period: the days between the last one's end and this start have no attendance rows
+    ctx.db.add(EmploymentPeriod(org_id=ctx.org_id, user_id=user.id, started_at=utcnow()))
     await ctx.db.flush()
     if user.status == "invited" and send_invite:
         await issue_invite(ctx, user)

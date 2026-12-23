@@ -641,6 +641,7 @@ async def _check_out(ctx: Ctx, data: CheckOutIn) -> CheckOutOut:
 
 async def my_days(ctx: Ctx, start: date | None, end: date | None) -> MeOut:
     env = await load_env(ctx)
+    await ctx.db.refresh(env.user, ["employment_periods"])  # for has_day_row
     end = end or env.today
     start = start or end - timedelta(days=29)
     if end < start:
