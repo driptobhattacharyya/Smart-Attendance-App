@@ -10,7 +10,7 @@ Base path `/api/v1`. JSON in and out, timestamps ISO-8601 UTC, ids are UUIDs. Op
 - **Errors**: `{"error": {"code": "...", "message": "...", "details": {}}}`. Validation errors are
   `422` with `code: "validation_error"` and `details.errors[] = {loc, msg, type}`. A NUL byte
   (`\u0000`) in any text the API receives (JSON body at any depth including object keys, query
-  string, path, form field) is a `422` with `loc` naming the place, never a `500`. The one
+  string, path, form field; a body nested too deeply to parse is also a `422`) is a `422` with `loc` naming the place, never a `500`. The one
   exception is `PUT /people/bulk`, where it is a per-row error (`invalid_row`). Common codes:
   `unauthorized`, `invalid_token`, `session_revoked`, `invalid_credentials`, `account_disabled`,
   `forbidden`, `module_disabled`, `consent_required`, `not_found`, `conflict` family

@@ -4,7 +4,16 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 # Trimmed, never empty (a blank value is a validation error; null clears it on update).
 ExternalId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -104,6 +113,7 @@ class DepartmentOut(BaseModel):
 UserStatus = Literal["active", "invited", "disabled"]
 
 
+_EMAIL = TypeAdapter(EmailStr)
 BulkText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 BulkCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
@@ -114,7 +124,7 @@ class BulkPerson(BaseModel):
 
     external_id: ExternalId
     name: BulkText
-    email: EmailStr
+    email: str = Field(max_length=320)
     employee_code: BulkCode | None = None
     phone: str | None = Field(default=None, max_length=40)
     department: BulkText | None = None
@@ -122,6 +132,13 @@ class BulkPerson(BaseModel):
     manager_external_id: ExternalId | None = None
     role_key: str | None = Field(default=None, max_length=40)
     active: bool | None = None
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        # A NUL is left for the row check in bulk._apply (a row error, not a failed request);
+        # every other bad address is still a request-level 422.
+        return v if "\x00" in v else _EMAIL.validate_python(v)
 
 
 class BulkPeopleIn(BaseModel):

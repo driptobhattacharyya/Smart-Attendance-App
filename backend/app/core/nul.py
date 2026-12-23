@@ -10,7 +10,7 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
-from fastapi import Request
+from fastapi import Request, params
 from fastapi.exceptions import RequestValidationError
 
 MESSAGE = "must not contain NUL bytes"
@@ -19,18 +19,21 @@ PER_ITEM_ATTR = "nul_checked_per_item"
 
 
 def nul_paths(value: Any, loc: tuple[str, ...] = ()) -> Iterator[tuple[str, ...]]:
-    """Locations of every string, dict key or nested value holding a NUL."""
-    if isinstance(value, str):
-        if "\x00" in value:
-            yield loc
-    elif isinstance(value, dict):
-        for k, v in value.items():
-            if "\x00" in str(k):
-                yield (*loc, str(k))
-            yield from nul_paths(v, (*loc, str(k)))
-    elif isinstance(value, list):
-        for i, v in enumerate(value):
-            yield from nul_paths(v, (*loc, str(i)))
+    """Locations of every string, dict key or nested value holding a NUL. Iterative, so a deeply
+    nested value cannot hit the recursion limit."""
+    stack = [(value, loc)]
+    while stack:
+        v, at = stack.pop()
+        if isinstance(v, str):
+            if "\x00" in v:
+                yield at
+        elif isinstance(v, dict):
+            for k, item in v.items():
+                if "\x00" in str(k):
+                    yield (*at, str(k))
+                stack.append((item, (*at, str(k))))
+        elif isinstance(v, list):
+            stack.extend((item, (*at, str(i))) for i, item in enumerate(v))
 
 
 def has_nul(value: Any) -> bool:
@@ -40,17 +43,21 @@ def has_nul(value: Any) -> bool:
 async def refuse_nul(request: Request) -> None:
     found = [("query", k) for k, v in request.query_params.multi_items() if has_nul([k, v])]
     found += [("path", k) for k, v in request.path_params.items() if has_nul(v)]
-    ctype = request.headers.get("content-type", "")
-    if ctype.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+    route = request.scope["route"]
+    field = getattr(route, "body_field", None)  # None: the route reads no body
+    if field is not None and isinstance(field.field_info, params.Form):
+        # Exactly when FastAPI parses a form, whatever the content type says.
         form = await request.form()  # cached: the route reads the same parsed form
         found += [("form", k) for k, v in form.multi_items() if isinstance(v, str) and has_nul(v)]
-    elif ctype.startswith("application/json") and not getattr(
-        request.scope["route"].endpoint, PER_ITEM_ATTR, False
-    ):
+    elif field is not None and not getattr(route.endpoint, PER_ITEM_ATTR, False):
         try:
-            body = json.loads(await request.body())
+            body = json.loads(await request.body() or b"null")  # FastAPI's own parse, any type
         except ValueError:
             body = None  # FastAPI reports the malformed body itself
+        except RecursionError:
+            raise RequestValidationError(
+                [{"type": "too_deep", "loc": ("body",), "msg": "nested too deeply", "input": None}]
+            ) from None
         found += [("body", *p) for p in nul_paths(body)]
     if found:
         raise RequestValidationError(

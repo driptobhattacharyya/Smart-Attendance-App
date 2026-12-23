@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.routing import APIRoute
 
 API = "/api/v1"
@@ -98,3 +99,73 @@ def test_every_route_has_the_check():
         if isinstance(route, APIRoute):
             calls = [d.call for d in route.dependant.dependencies]
             assert refuse_nul in calls, f"{route.methods} {route.path} lacks refuse_nul"
+
+
+@pytest.mark.parametrize("ctype", ["Application/JSON", "application/merge-patch+json"])
+async def test_json_like_content_types_are_checked(org, client, ctype):
+    r = await client.post(
+        f"{API}/places/desk-devices",
+        content=b'{"kind": "tag", "name": "a\\u0000b"}',
+        headers={**org.owner_headers, "content-type": ctype},
+    )
+    assert_refused(r, "body", "name")
+
+
+async def test_mixed_case_multipart_is_checked(org, client):
+    body = (
+        b'--b\r\nContent-Disposition: form-data; name="challenge_token"\r\n\r\na\x00b\r\n--b--\r\n'
+    )
+    r = await client.post(
+        f"{API}/face/verify",
+        content=body,
+        headers={**org.owner_headers, "content-type": "Multipart/Form-Data; boundary=b"},
+    )
+    assert_refused(r, "form", "challenge_token")
+
+
+async def test_deep_nesting_is_a_4xx_not_a_500(org, client):
+    h = {**org.owner_headers, "content-type": "application/json"}
+    ok = "[" * 50 + "]" * 50
+    r = await client.patch(f"{API}/org", content=ok, headers=h)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
+    deep = "[" * 1500 + "]" * 1500
+    r = await client.patch(f"{API}/org", content=deep, headers=h)
+    assert 400 <= r.status_code < 500, r.text
+    assert r.json()["error"]["code"] == "validation_error"
+    deep_ok = (
+        '{"settings": {"a": ' + "[" * 300 + "]" * 300 + "}}"
+    )  # walks fine, 400 invalid_setting
+    r = await client.patch(f"{API}/org", content=deep_ok, headers=h)
+    assert r.status_code == 400, r.text
+
+
+async def test_lone_surrogate_in_a_str_field_is_already_a_422(org, client):
+    r = await client.post(
+        f"{API}/places/desk-devices",
+        content=b'{"kind": "tag", "name": "a\\ud800"}',
+        headers={**org.owner_headers, "content-type": "application/json"},
+    )
+    assert r.status_code == 422, r.text  # pydantic refuses it; no free-form path reaches the DB
+
+
+async def test_bulk_email_with_nul_is_a_row_error(org, client):
+    from .test_people_bulk import URL, row
+
+    rows = [{**row(1), "email": "a\x00@example.com"}, row(2)]
+    r = await client.put(URL, json={"people": rows}, headers=org.owner_headers)
+    assert r.status_code == 200, r.text
+    res = r.json()["results"]
+    assert [x["status"] for x in res] == ["error", "created"]
+    assert res[0]["error"]["code"] == "invalid_row"
+    r = await client.put(
+        URL, json={"people": [{**row(3), "email": "nope"}]}, headers=org.owner_headers
+    )
+    assert r.status_code == 422, r.text  # a malformed e-mail stays a request error
+
+
+def test_no_route_the_check_cannot_cover():
+    from starlette.routing import Mount, WebSocketRoute
+
+    from app.main import app
+
+    assert not [r for r in app.routes if isinstance(r, Mount | WebSocketRoute)]
